@@ -19,16 +19,9 @@ const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(
   /^@/,
   ""
 );
-const TARGET_CHANNEL = (
-  process.env.CHANNEL_USERNAME || "bekmurodov_blog"
-)
+const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "bekmurodov_blog")
   .replace(/^@/, "")
   .toLowerCase();
-
-if (!MONGO_URI || !BOT_TOKEN) {
-  console.error("XATO: MONGO_URI yoki BOT_TOKEN muhit o'zgaruvchisi kiritilmagan!");
-  process.exit(1);
-}
 
 mongoose
   .connect(MONGO_URI)
@@ -44,6 +37,7 @@ const movieSchema = new mongoose.Schema(
     language: { type: String, default: "" },
     playerUrl: { type: String, default: "" },
     downloadUrl: { type: String, default: "" },
+    telegramFileId: { type: String, default: "" },
     rawText: { type: String, default: "" },
     telegramMessageId: { type: Number },
     channelUsername: { type: String },
@@ -54,7 +48,10 @@ const movieSchema = new mongoose.Schema(
 const Movie = mongoose.model("Movie", movieSchema);
 
 function parseMoviePost(text = "") {
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
   const data = {
     code: "",
     title: "",
@@ -79,7 +76,11 @@ function parseMoviePost(text = "") {
       data.genre = clean.split(":").slice(1).join(":").trim();
     } else if (lower.startsWith("tili:") || lower.startsWith("til:")) {
       data.language = clean.split(":").slice(1).join(":").trim();
-    } else if (lower.startsWith("pleer:") || lower.startsWith("video:") || lower.startsWith("treyler:")) {
+    } else if (
+      lower.startsWith("pleer:") ||
+      lower.startsWith("video:") ||
+      lower.startsWith("treyler:")
+    ) {
       data.playerUrl = clean.split(":").slice(1).join(":").trim();
     } else if (lower.startsWith("yuklab olish:") || lower.startsWith("bot:")) {
       data.downloadUrl = clean.split(":").slice(1).join(":").trim();
@@ -96,6 +97,32 @@ function parseMoviePost(text = "") {
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
+async function sendMovieToUser(chatId, codeInput) {
+  const code = codeInput.replace(/^#/, "").trim();
+  const movie = await Movie.findOne({ code });
+
+  if (!movie) {
+    return bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
+  }
+
+  const caption =
+    `🎬 <b>${movie.title}</b>\n` +
+    `🔢 Kodi: <code>${movie.code}</code>\n` +
+    `🎭 Janri: ${movie.genre || "-"}\n` +
+    `🗣 Tili: ${movie.language || "-"}` +
+    (movie.country ? `\n🌍 Davlati: ${movie.country}` : "") +
+    (movie.playerUrl ? `\n\n🎥 Online ko‘rish: ${movie.playerUrl}` : "");
+
+  if (movie.telegramFileId) {
+    return bot.sendVideo(chatId, movie.telegramFileId, {
+      caption,
+      parse_mode: "HTML",
+    });
+  }
+
+  return bot.sendMessage(chatId, caption, { parse_mode: "HTML" });
+}
+
 bot.on("channel_post", async (msg) => {
   try {
     const chatUsername = (msg.chat?.username || "").toLowerCase();
@@ -105,15 +132,15 @@ bot.on("channel_post", async (msg) => {
     if (!text) return;
 
     const parsed = parseMoviePost(text);
-    if (!parsed.code || !parsed.title) {
-      console.log("Kino kodi yoki nomi topilmadi, post o'tkazib yuborildi.");
-      return;
-    }
+    if (!parsed.code || !parsed.title) return;
+
+    const fileId = msg.video?.file_id || msg.document?.file_id || "";
 
     await Movie.findOneAndUpdate(
       { code: parsed.code },
       {
         ...parsed,
+        ...(fileId ? { telegramFileId: fileId } : {}),
         rawText: text,
         telegramMessageId: msg.message_id,
         channelUsername: chatUsername,
@@ -135,17 +162,12 @@ bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
       `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz! Kino kodini yuboring (masalan: 101).`
     );
   }
+  await sendMovieToUser(msg.chat.id, param);
+});
 
-  const movie = await Movie.findOne({ code: param });
-  if (!movie) {
-    return bot.sendMessage(msg.chat.id, `❌ #${param} kodli kino topilmadi.`);
-  }
-
-  bot.sendMessage(
-    msg.chat.id,
-    `🎬 <b>${movie.title}</b>\n🔢 Kodi: <code>${movie.code}</code>\n🎭 Janri: ${movie.genre || "-"}\n🗣 Tili: ${movie.language || "-"}\n\n${movie.playerUrl ? `🎥 Ko‘rish: ${movie.playerUrl}` : ""}`,
-    { parse_mode: "HTML" }
-  );
+bot.on("message", async (msg) => {
+  if (!msg.text || msg.text.startsWith("/")) return;
+  await sendMovieToUser(msg.chat.id, msg.text);
 });
 
 app.get("/", (req, res) => {
