@@ -219,6 +219,19 @@ app.get("/api/movies", async (req, res) => {
   }
 });
 
+app.get("/api/movies/delete/:code", async (req, res) => {
+  try {
+    const code = req.params.code.replace(/^#/, "").trim();
+    const deleted = await Movie.findOneAndDelete({ code });
+    if (!deleted) {
+      return res.status(404).json({ error: `#${code} kodli kino topilmadi` });
+    }
+    res.json({ deleted: true, code, title: deleted.title });
+  } catch (err) {
+    res.status(500).json({ error: "Kinoni o'chirishda xato" });
+  }
+});
+
 app.get("/api/movies/:code", async (req, res) => {
   try {
     const movie = await Movie.findOne({ code: req.params.code });
