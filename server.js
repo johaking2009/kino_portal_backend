@@ -154,6 +154,31 @@ bot.on("channel_post", async (msg) => {
   }
 });
 
+bot.on("deleted_channel_post", async (msg) => {
+  try {
+    const chatUsername = (msg.chat?.username || "").toLowerCase();
+    if (TARGET_CHANNEL && chatUsername && chatUsername !== TARGET_CHANNEL) return;
+
+    const messageIds = Array.isArray(msg.message_ids)
+      ? msg.message_ids
+      : msg.message_id
+      ? [msg.message_id]
+      : [];
+
+    if (messageIds.length === 0) return;
+
+    const result = await Movie.deleteMany({
+      telegramMessageId: { $in: messageIds },
+    });
+
+    console.log(
+      `Kanaldan o'chirildi (ID: ${messageIds.join(", ")}), bazadan o'chirilgan soni: ${result.deletedCount}`
+    );
+  } catch (err) {
+    console.error("O'chirilgan kanal postini bazadan o'chirishda xato:", err);
+  }
+});
+
 bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
   const param = (match?.[1] || "").trim();
   if (!param) {
@@ -201,6 +226,18 @@ app.get("/api/movies/:code", async (req, res) => {
     res.json(movie);
   } catch (err) {
     res.status(500).json({ error: "Server xatosi" });
+  }
+});
+
+app.delete("/api/movies/:code", async (req, res) => {
+  try {
+    const deleted = await Movie.findOneAndDelete({ code: req.params.code });
+    if (!deleted) {
+      return res.status(404).json({ error: "Bunday kodli kino topilmadi" });
+    }
+    res.json({ deleted: true, code: req.params.code });
+  } catch (err) {
+    res.status(500).json({ error: "Kinoni o'chirishda xato" });
   }
 });
 
