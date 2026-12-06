@@ -123,8 +123,20 @@ bot.on("channel_post", async (msg) => {
     const chatUsername = (msg.chat?.username || "").toLowerCase();
     if (TARGET_CHANNEL && chatUsername !== TARGET_CHANNEL) return;
 
-    const text = msg.text || msg.caption || "";
+    const text = (msg.text || msg.caption || "").trim();
     if (!text) return;
+
+    // Kanaldan buyruq orqali o'chirish: "O'chirish: 110" yoki "Ochirish: #110"
+    const deleteMatch = text.match(/^(?:o['’`]?chirish|delete)\s*:\s*#?(\S+)/i);
+    if (deleteMatch) {
+      const targetCode = deleteMatch[1].trim();
+      const deleted = await Movie.findOneAndDelete({ code: targetCode });
+      console.log(
+        `Kanal buyrug'i bilan o'chirish (#${targetCode}):`,
+        deleted ? "o'chirildi" : "topilmadi"
+      );
+      return;
+    }
 
     const parsed = parseMoviePost(text);
     if (!parsed.code || !parsed.title) return;
