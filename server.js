@@ -32,6 +32,7 @@ const movieSchema = new mongoose.Schema(
     language: { type: String, default: "" },
     playerUrl: { type: String, default: "" },
     downloadUrl: { type: String, default: "" },
+    imageUrl: { type: String, default: "" },
     telegramFileId: { type: String, default: "" },
     rawText: { type: String, default: "" },
     telegramMessageId: { type: Number },
@@ -55,6 +56,7 @@ function parseMoviePost(text = "") {
     language: "",
     playerUrl: "",
     downloadUrl: "",
+    imageUrl: "",
   };
 
   for (const line of lines) {
@@ -79,6 +81,12 @@ function parseMoviePost(text = "") {
       data.playerUrl = clean.split(":").slice(1).join(":").trim();
     } else if (lower.startsWith("yuklab olish:") || lower.startsWith("bot:")) {
       data.downloadUrl = clean.split(":").slice(1).join(":").trim();
+    } else if (
+      lower.startsWith("rasm:") ||
+      lower.startsWith("poster:") ||
+      lower.startsWith("muqova:")
+    ) {
+      data.imageUrl = clean.split(":").slice(1).join(":").trim();
     }
   }
 
@@ -115,6 +123,13 @@ async function sendMovieToUser(chatId, codeInput) {
     });
   }
 
+  if (movie.imageUrl) {
+    return bot.sendPhoto(chatId, movie.imageUrl, {
+      caption,
+      parse_mode: "HTML",
+    });
+  }
+
   return bot.sendMessage(chatId, caption, { parse_mode: "HTML" });
 }
 
@@ -141,12 +156,23 @@ bot.on("channel_post", async (msg) => {
     const parsed = parseMoviePost(text);
     if (!parsed.code || !parsed.title) return;
 
+    let photoUrl = parsed.imageUrl || "";
+    if (!photoUrl && Array.isArray(msg.photo) && msg.photo.length > 0) {
+      const bestPhoto = msg.photo[msg.photo.length - 1];
+      try {
+        photoUrl = await bot.getFileLink(bestPhoto.file_id);
+      } catch (photoErr) {
+        console.error("Rasm havolasini olishda xato:", photoErr.message);
+      }
+    }
+
     const fileId = msg.video?.file_id || msg.document?.file_id || "";
 
     await Movie.findOneAndUpdate(
       { code: parsed.code },
       {
         ...parsed,
+        imageUrl: photoUrl,
         ...(fileId ? { telegramFileId: fileId } : {}),
         rawText: text,
         telegramMessageId: msg.message_id,
