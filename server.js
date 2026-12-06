@@ -9,10 +9,19 @@ app.use(cors());
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
-const MONGO_URI = process.env.MONGO_URI || "mongodb+srv://jbekmurodov377_db_user:maktab009@cluster0.bqyaf3p.mongodb.net/kino_portal?retryWrites=true&w=majority";
-const BOT_TOKEN = process.env.BOT_TOKEN || "9021359919:AAHqWigU0GYK8rJoP_LJwuei3XsIUw78sak";
-const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(/^@/, "");
-const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "bekmurodov_blog").replace(/^@/, "").toLowerCase();
+const MONGO_URI =
+  process.env.MONGO_URI ||
+  "mongodb+srv://jbekmurodov377_db_user:maktab009@cluster0.bqyaf3p.mongodb.net/kino_portal?retryWrites=true&w=majority";
+const BOT_TOKEN =
+  process.env.BOT_TOKEN ||
+  "9021359919:AAHqWigU0GYK8rJoP_LJwuei3XsIUw78sak";
+const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(
+  /^@/,
+  ""
+);
+const TARGET_CHANNEL = (
+  process.env.CHANNEL_USERNAME || "bekmurodov_blog"
+)
   .replace(/^@/, "")
   .toLowerCase();
 
