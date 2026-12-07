@@ -16,7 +16,12 @@ const BOT_TOKEN =
   process.env.BOT_TOKEN ||
   "9021359919:AAHqWigU0GYK8rJoP_LJwuei3XsIUw78sak";
 const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(/^@/, "");
-const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "kino_portal_uz").replace(/^@/, "").toLowerCase();
+const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "kino_portal_uz")
+  .replace(/^@/, "")
+  .toLowerCase();
+const STORAGE_CHANNEL = (process.env.STORAGE_CHANNEL_USERNAME || "kino_portal_joylash")
+  .replace(/^@/, "")
+  .toLowerCase();
 
 mongoose
   .connect(MONGO_URI)
@@ -34,6 +39,8 @@ const movieSchema = new mongoose.Schema(
     downloadUrl: { type: String, default: "" },
     imageUrl: { type: String, default: "" },
     telegramFileId: { type: String, default: "" },
+    telegramMediaType: { type: String, default: "" }, // "video" yoki "document"
+    storageMessageId: { type: Number },
     rawText: { type: String, default: "" },
     telegramMessageId: { type: Number },
     channelUsername: { type: String },
@@ -45,6 +52,10 @@ const Movie = mongoose.model("Movie", movieSchema);
 
 // Har bir chat/kanal uchun o'chirish kodi kutilayotgan holat
 const pendingDeleteByChat = new Map();
+
+function isValidHttpUrl(url = "") {
+  return /^https?:\/\/\S+/i.test(String(url).trim());
+}
 
 function parseMoviePost(text = "") {
   const lines = text
@@ -93,6 +104,11 @@ function parseMoviePost(text = "") {
     }
   }
 
+  if (!data.code) {
+    const codeMatch = text.match(/(?:kod(?:i)?\s*[:#-]?\s*|#)(\d{1,10})/i);
+    if (codeMatch) data.code = codeMatch[1].trim();
+  }
+
   if (!data.downloadUrl) {
     const tgMatch = text.match(/https?:\/\/t\.me\/\S+/i);
     if (tgMatch) data.downloadUrl = tgMatch[0];
@@ -115,48 +131,94 @@ bot
   .catch((err) => console.error("Buyruqlarni o'rnatishda xato:", err.message));
 
 async function sendMovieToUser(chatId, codeInput) {
-  const code = codeInput.replace(/^#/, "").trim();
-  const movie = await Movie.findOne({ code });
+  try {
+    const code = String(codeInput || "").replace(/^#/, "").trim();
+    if (!code) {
+      return await bot.sendMessage(chatId, "❌ Iltimos, kino kodini kiriting (masalan: 1).");
+    }
 
-  if (!movie) {
-    return bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
+    const movie = await Movie.findOne({ code });
+    if (!movie) {
+      return await bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
+    }
+
+    const caption =
+      `🎬 <b>${movie.title}</b>\n` +
+      `🔢 Kodi: <code>${movie.code}</code>\n` +
+      `🎭 Janri: ${movie.genre || "-"}\n` +
+      `🗣 Tili: ${movie.language || "-"}` +
+      (movie.country ? `\n🌍 Davlati: ${movie.country}` : "") +
+      (movie.playerUrl ? `\n\n🎥 Online ko‘rish: ${movie.playerUrl}` : "");
+
+    if (movie.telegramFileId) {
+      try {
+        if (movie.telegramMediaType === "document") {
+          return await bot.sendDocument(chatId, movie.telegramFileId, {
+            caption,
+            parse_mode: "HTML",
+          });
+        }
+        return await bot.sendVideo(chatId, movie.telegramFileId, {
+          caption,
+          parse_mode: "HTML",
+        });
+      } catch (mediaErr) {
+        console.error("Media yuborishda xato, zaxira usulga o'tilmoqda:", mediaErr.message);
+        try {
+          return await bot.sendDocument(chatId, movie.telegramFileId, {
+            caption,
+            parse_mode: "HTML",
+          });
+        } catch (docErr) {
+          console.error("Document yuborishda ham xato:", docErr.message);
+          return await bot.sendMessage(
+            chatId,
+            `${caption}\n\n⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi.`,
+            { parse_mode: "HTML" }
+          );
+        }
+      }
+    }
+
+    if (isValidHttpUrl(movie.imageUrl)) {
+      try {
+        return await bot.sendPhoto(chatId, movie.imageUrl, {
+          caption,
+          parse_mode: "HTML",
+        });
+      } catch (photoErr) {
+        console.error("Rasm yuborishda xato, matnga o'tilmoqda:", photoErr.message);
+      }
+    }
+
+    return await bot.sendMessage(chatId, caption, { parse_mode: "HTML" });
+  } catch (err) {
+    console.error("sendMovieToUser xatosi:", err);
+    return await bot.sendMessage(chatId, "❌ Kinoni yuborishda xatolik yuz berdi.");
   }
-
-  const caption =
-    `🎬 <b>${movie.title}</b>\n` +
-    `🔢 Kodi: <code>${movie.code}</code>\n` +
-    `🎭 Janri: ${movie.genre || "-"}\n` +
-    `🗣 Tili: ${movie.language || "-"}` +
-    (movie.country ? `\n🌍 Davlati: ${movie.country}` : "") +
-    (movie.playerUrl ? `\n\n🎥 Online ko‘rish: ${movie.playerUrl}` : "");
-
-  if (movie.telegramFileId) {
-    return bot.sendVideo(chatId, movie.telegramFileId, {
-      caption,
-      parse_mode: "HTML",
-    });
-  }
-
-  if (movie.imageUrl) {
-    return bot.sendPhoto(chatId, movie.imageUrl, {
-      caption,
-      parse_mode: "HTML",
-    });
-  }
-
-  return bot.sendMessage(chatId, caption, { parse_mode: "HTML" });
 }
 
 bot.on("channel_post", async (msg) => {
   try {
     const chatId = msg.chat?.id;
     const chatUsername = (msg.chat?.username || "").toLowerCase();
-    if (TARGET_CHANNEL && chatUsername !== TARGET_CHANNEL) return;
+
+    const isMainChannel = TARGET_CHANNEL && chatUsername === TARGET_CHANNEL;
+    const isStorageChannel = STORAGE_CHANNEL && chatUsername === STORAGE_CHANNEL;
+
+    if (!isMainChannel && !isStorageChannel) return;
 
     const text = (msg.text || msg.caption || "").trim();
-    if (!text) return;
+    const mediaId = msg.video?.file_id || msg.document?.file_id || "";
+    const mediaType = msg.video?.file_id
+      ? "video"
+      : msg.document?.file_id
+      ? "document"
+      : "";
 
-    // 1. Darhol kod bilan: "O'chirish: 110" yoki "/delete 110"
+    if (!text && !mediaId) return;
+
+    // 1. Darhol kod bilan o'chirish: "O'chirish: 110" yoki "/delete 110"
     const directDeleteMatch = text.match(/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*#?(\S+)/i);
     if (directDeleteMatch && directDeleteMatch[1]) {
       const targetCode = directDeleteMatch[1].trim();
@@ -171,7 +233,7 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 2. Faqat "O'chirish" yoki "/delete" deb yuborilsa -> kod so'rash
+    // 2. Faqat "O'chirish" yoki "/delete" -> kod so'rash
     if (/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
       pendingDeleteByChat.set(chatId, Date.now());
       await bot.sendMessage(
@@ -181,7 +243,7 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 3. Oldin "O'chirish" so'ralgan bo'lsa, keyingi xabardagi kodni o'chirish
+    // 3. Oldin "O'chirish" so'ralgan bo'lsa -> keyingi xabardagi kodni o'chirish
     if (pendingDeleteByChat.has(chatId)) {
       const cleanCode = text.replace(/^#/, "").trim();
       pendingDeleteByChat.delete(chatId);
@@ -195,11 +257,36 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 4. Oddiy kino postini parse qilish va saqlash
     const parsed = parseMoviePost(text);
+
+    // 4. @kino_portal_joylash kanalidan kelgan to'liq video/faylni kodga ulash
+    if (isStorageChannel && mediaId && parsed.code) {
+      await Movie.findOneAndUpdate(
+        { code: parsed.code },
+        {
+          $set: {
+            telegramFileId: mediaId,
+            telegramMediaType: mediaType,
+            storageMessageId: msg.message_id,
+            ...(parsed.title ? { title: parsed.title } : {}),
+            ...(parsed.language ? { language: parsed.language } : {}),
+            ...(parsed.genre ? { genre: parsed.genre } : {}),
+          },
+          $setOnInsert: {
+            code: parsed.code,
+            title: parsed.title || `Kino #${parsed.code}`,
+          },
+        },
+        { upsert: true, new: true }
+      );
+      console.log(`Video/fayl ulandi: #${parsed.code} (${mediaType})`);
+      return;
+    }
+
+    // 5. @kino_portal_uz (yoki boshqa ruxsat etilgan kanal) postini saqlash
     if (!parsed.code || !parsed.title) return;
 
-    let photoUrl = parsed.imageUrl || "";
+    let photoUrl = isValidHttpUrl(parsed.imageUrl) ? parsed.imageUrl : "";
     if (!photoUrl && Array.isArray(msg.photo) && msg.photo.length > 0) {
       const bestPhoto = msg.photo[msg.photo.length - 1];
       try {
@@ -209,14 +296,12 @@ bot.on("channel_post", async (msg) => {
       }
     }
 
-    const fileId = msg.video?.file_id || msg.document?.file_id || "";
-
     await Movie.findOneAndUpdate(
       { code: parsed.code },
       {
         ...parsed,
         imageUrl: photoUrl,
-        ...(fileId ? { telegramFileId: fileId } : {}),
+        ...(mediaId ? { telegramFileId: mediaId, telegramMediaType: mediaType } : {}),
         rawText: text,
         telegramMessageId: msg.message_id,
         channelUsername: chatUsername,
@@ -233,7 +318,11 @@ bot.on("channel_post", async (msg) => {
 bot.on("deleted_channel_post", async (msg) => {
   try {
     const chatUsername = (msg.chat?.username || "").toLowerCase();
-    if (TARGET_CHANNEL && chatUsername && chatUsername !== TARGET_CHANNEL) return;
+    const isAllowed =
+      !chatUsername ||
+      (TARGET_CHANNEL && chatUsername === TARGET_CHANNEL) ||
+      (STORAGE_CHANNEL && chatUsername === STORAGE_CHANNEL);
+    if (!isAllowed) return;
 
     const messageIds = Array.isArray(msg.message_ids)
       ? msg.message_ids
@@ -244,7 +333,10 @@ bot.on("deleted_channel_post", async (msg) => {
     if (messageIds.length === 0) return;
 
     const result = await Movie.deleteMany({
-      telegramMessageId: { $in: messageIds },
+      $or: [
+        { telegramMessageId: { $in: messageIds } },
+        { storageMessageId: { $in: messageIds } },
+      ],
     });
 
     console.log(
