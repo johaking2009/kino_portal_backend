@@ -19,11 +19,6 @@ const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(/^
 const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "kino_portal_uz")
   .replace(/^@/, "")
   .toLowerCase();
-const STORAGE_CHANNEL = (
-  process.env.STORAGE_CHANNEL_USERNAME || "kino_portal_joylash"
-)
-  .replace(/^@/, "")
-  .toLowerCase();
 
 const REQUIRED_CHANNELS = [
   {
@@ -67,7 +62,8 @@ const movieSchema = new mongoose.Schema(
     telegramPhotoFileId: { type: String, default: "" },
     telegramFileId: { type: String, default: "" },
     telegramMediaType: { type: String, default: "" },
-    storageMessageId: { type: Number },
+    photoMessageId: { type: Number },
+    videoMessageId: { type: Number },
     downloads: { type: Number, default: 0 },
     rawText: { type: String, default: "" },
     telegramMessageId: { type: Number },
@@ -363,11 +359,7 @@ bot.on("channel_post", async (msg) => {
   try {
     const chatId = msg.chat?.id;
     const chatUsername = (msg.chat?.username || "").toLowerCase();
-
-    const isMainChannel = TARGET_CHANNEL && chatUsername === TARGET_CHANNEL;
-    const isStorageChannel = STORAGE_CHANNEL && chatUsername === STORAGE_CHANNEL;
-
-    if (!isMainChannel && !isStorageChannel) return;
+    if (TARGET_CHANNEL && chatUsername !== TARGET_CHANNEL) return;
 
     const text = (msg.text || msg.caption || "").trim();
     const mediaId = msg.video?.file_id || msg.document?.file_id || "";
@@ -376,9 +368,11 @@ bot.on("channel_post", async (msg) => {
       : msg.document?.file_id
       ? "document"
       : "";
+    const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
 
-    if (!text && !mediaId) return;
+    if (!text && !mediaId && !hasPhoto) return;
 
+    // 1. Darhol kod bilan o'chirish
     const directDeleteMatch = text.match(
       /^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*#?(\S+)/i
     );
@@ -395,6 +389,7 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
+    // 2. Faqat "O'chirish" yoki "/delete" -> kod so'rash
     if (/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
       pendingDeleteByChat.set(chatId, Date.now());
       await bot.sendMessage(
@@ -404,6 +399,7 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
+    // 3. Oldin "O'chirish" so'ralgan bo'lsa -> keyingi xabardagi kodni o'chirish
     if (pendingDeleteByChat.has(chatId)) {
       const cleanCode = text.replace(/^#/, "").trim();
       pendingDeleteByChat.delete(chatId);
@@ -418,38 +414,12 @@ bot.on("channel_post", async (msg) => {
     }
 
     const parsed = parseMoviePost(text);
-
-    if (isStorageChannel && mediaId && parsed.code) {
-      await Movie.findOneAndUpdate(
-        { code: parsed.code },
-        {
-          $set: {
-            telegramFileId: mediaId,
-            telegramMediaType: mediaType,
-            storageMessageId: msg.message_id,
-            ...(parsed.title ? { title: parsed.title } : {}),
-            ...(parsed.part ? { part: parsed.part } : {}),
-            ...(parsed.language ? { language: parsed.language } : {}),
-            ...(parsed.genre ? { genre: parsed.genre } : {}),
-          },
-          $setOnInsert: {
-            code: parsed.code,
-            title: parsed.title || `Kino #${parsed.code}`,
-            downloads: 0,
-          },
-        },
-        { upsert: true, new: true }
-      );
-      console.log(`Video/fayl ulandi: #${parsed.code} (${mediaType})`);
-      return;
-    }
-
-    if (!parsed.code || !parsed.title) return;
+    if (!parsed.code) return;
 
     let photoFileId = "";
     let photoUrl = parsed.imageUrl || "";
 
-    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    if (hasPhoto) {
       const bestPhoto = msg.photo[msg.photo.length - 1];
       photoFileId = bestPhoto.file_id;
       try {
@@ -459,26 +429,47 @@ bot.on("channel_post", async (msg) => {
       }
     }
 
+    const setFields = {
+      ...(parsed.title ? { title: parsed.title } : {}),
+      ...(parsed.part ? { part: parsed.part } : {}),
+      ...(parsed.country ? { country: parsed.country } : {}),
+      ...(parsed.genre ? { genre: parsed.genre } : {}),
+      ...(parsed.language ? { language: parsed.language } : {}),
+      ...(parsed.playerUrl ? { playerUrl: parsed.playerUrl } : {}),
+      ...(parsed.downloadUrl ? { downloadUrl: parsed.downloadUrl } : {}),
+      ...(photoFileId ? { telegramPhotoFileId: photoFileId } : {}),
+      ...(photoUrl ? { imageUrl: photoUrl } : {}),
+      ...(hasPhoto ? { photoMessageId: msg.message_id } : {}),
+      ...(mediaId
+        ? {
+            telegramFileId: mediaId,
+            telegramMediaType: mediaType,
+            videoMessageId: msg.message_id,
+          }
+        : {}),
+      ...(text ? { rawText: text } : {}),
+      telegramMessageId: msg.message_id,
+      channelUsername: chatUsername,
+    };
+
     await Movie.findOneAndUpdate(
       { code: parsed.code },
       {
-        $set: {
-          ...parsed,
-          ...(photoFileId ? { telegramPhotoFileId: photoFileId } : {}),
-          ...(photoUrl ? { imageUrl: photoUrl } : {}),
-          ...(mediaId ? { telegramFileId: mediaId, telegramMediaType: mediaType } : {}),
-          rawText: text,
-          telegramMessageId: msg.message_id,
-          channelUsername: chatUsername,
-        },
+        $set: setFields,
         $setOnInsert: {
+          code: parsed.code,
+          title: parsed.title || `Kino #${parsed.code}`,
           downloads: 0,
         },
       },
       { upsert: true, new: true }
     );
 
-    console.log(`Baza yangilandi: #${parsed.code} - ${parsed.title}`);
+    console.log(
+      `Kanal (@${chatUsername}) yangilandi: #${parsed.code} (${
+        mediaId ? mediaType : hasPhoto ? "rasm/post" : "matn"
+      })`
+    );
   } catch (err) {
     console.error("Kanal postini saqlashda xato:", err);
   }
@@ -487,11 +478,7 @@ bot.on("channel_post", async (msg) => {
 bot.on("deleted_channel_post", async (msg) => {
   try {
     const chatUsername = (msg.chat?.username || "").toLowerCase();
-    const isAllowed =
-      !chatUsername ||
-      (TARGET_CHANNEL && chatUsername === TARGET_CHANNEL) ||
-      (STORAGE_CHANNEL && chatUsername === STORAGE_CHANNEL);
-    if (!isAllowed) return;
+    if (TARGET_CHANNEL && chatUsername && chatUsername !== TARGET_CHANNEL) return;
 
     const messageIds = Array.isArray(msg.message_ids)
       ? msg.message_ids
@@ -501,10 +488,17 @@ bot.on("deleted_channel_post", async (msg) => {
 
     if (messageIds.length === 0) return;
 
+    // Agar faqat video posti o'chirilgan bo'lsa, telegramFileId ni tozalaymiz;
+    // agar asosiy/rasm posti o'chirilgan bo'lsa, kinoni bazadan o'chiramiz.
+    await Movie.updateMany(
+      { videoMessageId: { $in: messageIds } },
+      { $set: { telegramFileId: "", telegramMediaType: "" }, $unset: { videoMessageId: "" } }
+    );
+
     const result = await Movie.deleteMany({
       $or: [
         { telegramMessageId: { $in: messageIds } },
-        { storageMessageId: { $in: messageIds } },
+        { photoMessageId: { $in: messageIds } },
       ],
     });
 
