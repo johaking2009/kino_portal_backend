@@ -16,7 +16,7 @@ const BOT_TOKEN =
   process.env.BOT_TOKEN ||
   "9021359919:AAHqWigU0GYK8rJoP_LJwuei3XsIUw78sak";
 const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(/^@/, "");
-const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "bekmurodov_blog").replace(/^@/, "").toLowerCase();
+const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "kino_portal_uz").replace(/^@/, "").toLowerCase();
 
 mongoose
   .connect(MONGO_URI)
