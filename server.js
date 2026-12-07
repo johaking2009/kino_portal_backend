@@ -25,6 +25,29 @@ const STORAGE_CHANNEL = (
   .replace(/^@/, "")
   .toLowerCase();
 
+const REQUIRED_CHANNELS = [
+  {
+    username: "bekmurodov_blog",
+    title: "1-kanal: Bekmurodov Blog",
+    url: "https://t.me/bekmurodov_blog",
+  },
+  {
+    username: "bekmurodov_blog_muhokama",
+    title: "2-kanal: Muhokama",
+    url: "https://t.me/bekmurodov_blog_muhokama",
+  },
+  {
+    username: "kino_portal_uz",
+    title: "3-kanal: Kino Portal",
+    url: "https://t.me/kino_portal_uz",
+  },
+  {
+    username: "kino_portal_chat",
+    title: "4-kanal: Kino Portal Chat",
+    url: "https://t.me/kino_portal_chat",
+  },
+];
+
 mongoose
   .connect(MONGO_URI)
   .then(() => console.log("MongoDB ulandi"))
@@ -44,6 +67,7 @@ const movieSchema = new mongoose.Schema(
     telegramFileId: { type: String, default: "" },
     telegramMediaType: { type: String, default: "" },
     storageMessageId: { type: Number },
+    downloads: { type: Number, default: 0 },
     rawText: { type: String, default: "" },
     telegramMessageId: { type: Number },
     channelUsername: { type: String },
@@ -55,6 +79,8 @@ const Movie = mongoose.model("Movie", movieSchema);
 
 // Har bir chat/kanal uchun o'chirish kodi kutilayotgan holat
 const pendingDeleteByChat = new Map();
+// Obuna bo'lgunga qadar foydalanuvchi so'ragan kino kodini saqlash
+const pendingMovieCodeByUser = new Map();
 
 function parseMoviePost(text = "") {
   const lines = text
@@ -148,23 +174,108 @@ bot
   .then(() => console.log("Bot buyruqlari ro'yxati o'rnatildi"))
   .catch((err) => console.error("Buyruqlarni o'rnatishda xato:", err.message));
 
-async function sendMovieToUser(chatId, codeInput) {
+async function getMissingRequiredChannels(userId) {
+  const notSubscribed = [];
+
+  for (const ch of REQUIRED_CHANNELS) {
+    try {
+      const member = await bot.getChatMember(`@${ch.username}`, userId);
+      const status = member?.status;
+      const isMember =
+        status === "creator" || status === "administrator" || status === "member";
+      if (!isMember) {
+        notSubscribed.push(ch);
+      }
+    } catch (err) {
+      console.error(
+        `Obunani tekshirishda xato (@${ch.username}, user ${userId}):`,
+        err.message
+      );
+      notSubscribed.push(ch);
+    }
+  }
+
+  return notSubscribed;
+}
+
+async function sendSubscriptionPrompt(chatId, missingChannels) {
+  const inlineKeyboard = missingChannels.map((ch) => [
+    { text: `📢 ${ch.title}`, url: ch.url },
+  ]);
+  inlineKeyboard.push([
+    { text: "✅ Obunani tekshirish", callback_data: "check_subscriptions" },
+  ]);
+
+  const listText = REQUIRED_CHANNELS.map(
+    (ch, idx) => `${idx + 1}. <a href="${ch.url}">@${ch.username}</a>`
+  ).join("\n");
+
+  return bot.sendMessage(
+    chatId,
+    `⚠️ <b>Kinolarni olish uchun quyidagi 4 ta kanalga obuna bo‘ling:</b>\n\n` +
+      `${listText}\n\n` +
+      `Obuna bo‘lgach, pastdagi <b>«✅ Obunani tekshirish»</b> tugmasini bosing.`,
+    {
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: inlineKeyboard,
+      },
+    }
+  );
+}
+
+async function ensureSubscribed(chatId, userId, codeInput = "") {
+  if (!userId) return true;
+  const cleanCode = (codeInput || "").replace(/^#/, "").trim();
+  if (cleanCode) {
+    pendingMovieCodeByUser.set(userId, cleanCode);
+  }
+
+  const missing = await getMissingRequiredChannels(userId);
+  if (missing.length > 0) {
+    await sendSubscriptionPrompt(chatId, missing);
+    return false;
+  }
+  return true;
+}
+
+function buildMovieCaption(movie, downloadsCount) {
+  return (
+    `🎬 <b>${movie.title}</b>\n` +
+    (movie.part ? `🎞 Qismi: ${movie.part}\n` : "") +
+    `🔢 Kodi: <code>${movie.code}</code>\n` +
+    `🎭 Janri: ${movie.genre || "-"}\n` +
+    `🗣 Tili: ${movie.language || "-"}` +
+    (movie.country ? `\n🌍 Davlati: ${movie.country}` : "") +
+    `\n📥 Yuklab olishlar: <b>${downloadsCount}</b>` +
+    (movie.playerUrl ? `\n\n🎥 Online ko‘rish: ${movie.playerUrl}` : "")
+  );
+}
+
+async function sendMovieToUser(chatId, codeInput, userId = null) {
   try {
     const code = codeInput.replace(/^#/, "").trim();
+    if (!code) return;
+
+    if (userId) {
+      const allowed = await ensureSubscribed(chatId, userId, code);
+      if (!allowed) return;
+    }
+
     const movie = await Movie.findOne({ code });
 
     if (!movie) {
       return await bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
     }
 
-    const caption =
-      `🎬 <b>${movie.title}</b>\n` +
-      (movie.part ? `🎞 Qismi: ${movie.part}\n` : "") +
-      `🔢 Kodi: <code>${movie.code}</code>\n` +
-      `🎭 Janri: ${movie.genre || "-"}\n` +
-      `🗣 Tili: ${movie.language || "-"}` +
-      (movie.country ? `\n🌍 Davlati: ${movie.country}` : "") +
-      (movie.playerUrl ? `\n\n🎥 Online ko‘rish: ${movie.playerUrl}` : "");
+    const updatedMovie = await Movie.findOneAndUpdate(
+      { _id: movie._id },
+      { $inc: { downloads: 1 } },
+      { new: true }
+    );
+    const downloadsCount = updatedMovie?.downloads ?? (movie.downloads || 0) + 1;
+    const caption = buildMovieCaption(movie, downloadsCount);
 
     if (movie.telegramFileId) {
       try {
@@ -219,6 +330,43 @@ async function sendMovieToUser(chatId, codeInput) {
     );
   }
 }
+
+bot.on("callback_query", async (query) => {
+  try {
+    if (query.data !== "check_subscriptions") return;
+
+    const chatId = query.message?.chat?.id;
+    const userId = query.from?.id;
+    if (!chatId || !userId) return;
+
+    const missing = await getMissingRequiredChannels(userId);
+    if (missing.length > 0) {
+      await bot.answerCallbackQuery(query.id, {
+        text: "⚠️ Hali barcha kanallarga obuna bo‘lmadingiz!",
+        show_alert: true,
+      });
+      await sendSubscriptionPrompt(chatId, missing);
+      return;
+    }
+
+    await bot.answerCallbackQuery(query.id, {
+      text: "✅ Obuna tasdiqlandi!",
+    });
+
+    const savedCode = pendingMovieCodeByUser.get(userId);
+    if (savedCode) {
+      pendingMovieCodeByUser.delete(userId);
+      await sendMovieToUser(chatId, savedCode, userId);
+    } else {
+      await bot.sendMessage(
+        chatId,
+        "✅ Obuna tasdiqlandi! Endi kino kodini yuboring (masalan: 1)."
+      );
+    }
+  } catch (err) {
+    console.error("callback_query xatosi:", err);
+  }
+});
 
 bot.on("channel_post", async (msg) => {
   try {
@@ -300,6 +448,7 @@ bot.on("channel_post", async (msg) => {
           $setOnInsert: {
             code: parsed.code,
             title: parsed.title || `Kino #${parsed.code}`,
+            downloads: 0,
           },
         },
         { upsert: true, new: true }
@@ -324,12 +473,17 @@ bot.on("channel_post", async (msg) => {
     await Movie.findOneAndUpdate(
       { code: parsed.code },
       {
-        ...parsed,
-        imageUrl: photoUrl,
-        ...(mediaId ? { telegramFileId: mediaId, telegramMediaType: mediaType } : {}),
-        rawText: text,
-        telegramMessageId: msg.message_id,
-        channelUsername: chatUsername,
+        $set: {
+          ...parsed,
+          imageUrl: photoUrl,
+          ...(mediaId ? { telegramFileId: mediaId, telegramMediaType: mediaType } : {}),
+          rawText: text,
+          telegramMessageId: msg.message_id,
+          channelUsername: chatUsername,
+        },
+        $setOnInsert: {
+          downloads: 0,
+        },
       },
       { upsert: true, new: true }
     );
@@ -373,14 +527,20 @@ bot.on("deleted_channel_post", async (msg) => {
 });
 
 bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
+  const chatId = msg.chat.id;
+  const userId = msg.from?.id;
   const param = (match?.[1] || "").trim();
+
+  const allowed = await ensureSubscribed(chatId, userId, param);
+  if (!allowed) return;
+
   if (!param) {
     return bot.sendMessage(
-      msg.chat.id,
+      chatId,
       `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz!\n\nMavjud buyruqlar:\n/start [kod] — kod bo'yicha kino olish\n/list — so'nggi kinolar ro'yxati\n/delete [kod] — kinoni o'chirish\n/help — yordam`
     );
   }
-  await sendMovieToUser(msg.chat.id, param);
+  await sendMovieToUser(chatId, param, userId);
 });
 
 bot.onText(/\/help/, async (msg) => {
@@ -402,7 +562,12 @@ bot.onText(/\/list/, async (msg) => {
     return bot.sendMessage(msg.chat.id, "📭 Bazada hozircha kinolar yo'q.");
   }
   const text = movies
-    .map((m) => `• <code>${m.code}</code> — <b>${m.title}</b>${m.part ? ` (${m.part})` : ""}`)
+    .map(
+      (m) =>
+        `• <code>${m.code}</code> — <b>${m.title}</b>${
+          m.part ? ` (${m.part})` : ""
+        } — 📥 ${m.downloads || 0}`
+    )
     .join("\n");
   return bot.sendMessage(msg.chat.id, `🎬 <b>So'nggi kinolar:</b>\n\n${text}`, {
     parse_mode: "HTML",
@@ -442,7 +607,7 @@ bot.on("message", async (msg) => {
     );
   }
 
-  await sendMovieToUser(msg.chat.id, msg.text);
+  await sendMovieToUser(msg.chat.id, msg.text, msg.from?.id);
 });
 
 app.get("/", (req, res) => {
