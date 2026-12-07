@@ -251,6 +251,7 @@ function buildMovieCaption(movie, downloadsCount) {
   );
 }
 
+// Faqat videosi/fayli (telegramFileId) mavjud kinoni yuboradi
 async function sendMovieToUser(chatId, codeInput, userId = null) {
   try {
     const code = codeInput.replace(/^#/, "").trim();
@@ -267,6 +268,14 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       return await bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
     }
 
+    if (!movie.telegramFileId) {
+      return await bot.sendMessage(
+        chatId,
+        `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosining videosi hali kanalga joylanmagan.`,
+        { parse_mode: "HTML" }
+      );
+    }
+
     const updatedMovie = await Movie.findOneAndUpdate(
       { _id: movie._id },
       { $inc: { downloads: 1 } },
@@ -275,51 +284,35 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
     const downloadsCount = updatedMovie?.downloads ?? (movie.downloads || 0) + 1;
     const caption = buildMovieCaption(movie, downloadsCount);
 
-    if (movie.telegramFileId) {
-      try {
-        if (movie.telegramMediaType === "document") {
-          return await bot.sendDocument(chatId, movie.telegramFileId, {
-            caption,
-            parse_mode: "HTML",
-          });
-        }
-        return await bot.sendVideo(chatId, movie.telegramFileId, {
+    try {
+      if (movie.telegramMediaType === "document") {
+        return await bot.sendDocument(chatId, movie.telegramFileId, {
           caption,
           parse_mode: "HTML",
         });
-      } catch (mediaErr) {
-        console.error(
-          "Media yuborishda xato, zaxira usulga o'tilmoqda:",
-          mediaErr.message
+      }
+      return await bot.sendVideo(chatId, movie.telegramFileId, {
+        caption,
+        parse_mode: "HTML",
+      });
+    } catch (mediaErr) {
+      console.error(
+        "Media yuborishda xato, zaxira usulga o'tilmoqda:",
+        mediaErr.message
+      );
+      try {
+        return await bot.sendDocument(chatId, movie.telegramFileId, {
+          caption,
+          parse_mode: "HTML",
+        });
+      } catch (docErr) {
+        console.error("Document yuborishda ham xato:", docErr.message);
+        return await bot.sendMessage(
+          chatId,
+          "⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi. Keyinroq qayta urinib ko‘ring."
         );
-        try {
-          return await bot.sendDocument(chatId, movie.telegramFileId, {
-            caption,
-            parse_mode: "HTML",
-          });
-        } catch (docErr) {
-          console.error("Document yuborishda ham xato:", docErr.message);
-          return await bot.sendMessage(
-            chatId,
-            `${caption}\n\n⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi.`,
-            { parse_mode: "HTML" }
-          );
-        }
       }
     }
-
-    if (movie.telegramPhotoFileId) {
-      try {
-        return await bot.sendPhoto(chatId, movie.telegramPhotoFileId, {
-          caption,
-          parse_mode: "HTML",
-        });
-      } catch (photoFileErr) {
-        console.error("Photo file_id yuborishda xato:", photoFileErr.message);
-      }
-    }
-
-    return await bot.sendMessage(chatId, caption, { parse_mode: "HTML" });
   } catch (err) {
     console.error("sendMovieToUser xatosi:", err);
     return await bot.sendMessage(
@@ -554,9 +547,14 @@ bot.onText(/\/help/, async (msg) => {
 });
 
 bot.onText(/\/list/, async (msg) => {
-  const movies = await Movie.find({}).sort({ createdAt: -1 }).limit(15);
+  const movies = await Movie.find({ telegramFileId: { $nin: ["", null] } })
+    .sort({ createdAt: -1 })
+    .limit(15);
   if (!movies.length) {
-    return bot.sendMessage(msg.chat.id, "📭 Bazada hozircha kinolar yo'q.");
+    return bot.sendMessage(
+      msg.chat.id,
+      "📭 Bazada hozircha videosi mavjud kinolar yo'q."
+    );
   }
   const text = movies
     .map(
@@ -611,7 +609,6 @@ app.get("/", (req, res) => {
   res.json({ status: "ok", service: "Kino Portal API", bot: `@${BOT_USERNAME}` });
 });
 
-// Har bir kino uchun doim yangi rasm havolasini olib uzatish
 app.get("/api/movies/:code/image", async (req, res) => {
   try {
     const code = req.params.code.replace(/^#/, "").trim();
