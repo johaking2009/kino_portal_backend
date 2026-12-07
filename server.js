@@ -19,6 +19,11 @@ const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(/^
 const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "kino_portal_uz")
   .replace(/^@/, "")
   .toLowerCase();
+const STORAGE_CHANNEL = (
+  process.env.STORAGE_CHANNEL_USERNAME || "kino_portal_joylash"
+)
+  .replace(/^@/, "")
+  .toLowerCase();
 
 const REQUIRED_CHANNELS = [
   {
@@ -62,8 +67,7 @@ const movieSchema = new mongoose.Schema(
     telegramPhotoFileId: { type: String, default: "" },
     telegramFileId: { type: String, default: "" },
     telegramMediaType: { type: String, default: "" },
-    photoMessageId: { type: Number },
-    videoMessageId: { type: Number },
+    storageMessageId: { type: Number },
     downloads: { type: Number, default: 0 },
     rawText: { type: String, default: "" },
     telegramMessageId: { type: Number },
@@ -247,7 +251,7 @@ function buildMovieCaption(movie, downloadsCount) {
   );
 }
 
-// Faqat videosi/fayli (telegramFileId) mavjud kinoni yuboradi
+// Faqat @kino_portal_joylash kanalidan ulangan video/faylni yuboradi
 async function sendMovieToUser(chatId, codeInput, userId = null) {
   try {
     const code = codeInput.replace(/^#/, "").trim();
@@ -267,7 +271,7 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
     if (!movie.telegramFileId) {
       return await bot.sendMessage(
         chatId,
-        `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosining videosi hali kanalga joylanmagan.`,
+        `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosining videosi hali <b>@${STORAGE_CHANNEL}</b> kanaliga joylanmagan.`,
         { parse_mode: "HTML" }
       );
     }
@@ -359,7 +363,11 @@ bot.on("channel_post", async (msg) => {
   try {
     const chatId = msg.chat?.id;
     const chatUsername = (msg.chat?.username || "").toLowerCase();
-    if (TARGET_CHANNEL && chatUsername !== TARGET_CHANNEL) return;
+
+    const isCatalogChannel = TARGET_CHANNEL && chatUsername === TARGET_CHANNEL;
+    const isStorageChannel = STORAGE_CHANNEL && chatUsername === STORAGE_CHANNEL;
+
+    if (!isCatalogChannel && !isStorageChannel) return;
 
     const text = (msg.text || msg.caption || "").trim();
     const mediaId = msg.video?.file_id || msg.document?.file_id || "";
@@ -416,60 +424,79 @@ bot.on("channel_post", async (msg) => {
     const parsed = parseMoviePost(text);
     if (!parsed.code) return;
 
-    let photoFileId = "";
-    let photoUrl = parsed.imageUrl || "";
+    // A) @kino_portal_joylash -> faqat video/fayl saqlash
+    if (isStorageChannel) {
+      if (!mediaId) return;
 
-    if (hasPhoto) {
-      const bestPhoto = msg.photo[msg.photo.length - 1];
-      photoFileId = bestPhoto.file_id;
-      try {
-        photoUrl = await bot.getFileLink(bestPhoto.file_id);
-      } catch (photoErr) {
-        console.error("Rasm havolasini olishda xato:", photoErr.message);
-      }
-    }
-
-    const setFields = {
-      ...(parsed.title ? { title: parsed.title } : {}),
-      ...(parsed.part ? { part: parsed.part } : {}),
-      ...(parsed.country ? { country: parsed.country } : {}),
-      ...(parsed.genre ? { genre: parsed.genre } : {}),
-      ...(parsed.language ? { language: parsed.language } : {}),
-      ...(parsed.playerUrl ? { playerUrl: parsed.playerUrl } : {}),
-      ...(parsed.downloadUrl ? { downloadUrl: parsed.downloadUrl } : {}),
-      ...(photoFileId ? { telegramPhotoFileId: photoFileId } : {}),
-      ...(photoUrl ? { imageUrl: photoUrl } : {}),
-      ...(hasPhoto ? { photoMessageId: msg.message_id } : {}),
-      ...(mediaId
-        ? {
+      await Movie.findOneAndUpdate(
+        { code: parsed.code },
+        {
+          $set: {
             telegramFileId: mediaId,
             telegramMediaType: mediaType,
-            videoMessageId: msg.message_id,
-          }
-        : {}),
-      ...(text ? { rawText: text } : {}),
-      telegramMessageId: msg.message_id,
-      channelUsername: chatUsername,
-    };
-
-    await Movie.findOneAndUpdate(
-      { code: parsed.code },
-      {
-        $set: setFields,
-        $setOnInsert: {
-          code: parsed.code,
-          title: parsed.title || `Kino #${parsed.code}`,
-          downloads: 0,
+            storageMessageId: msg.message_id,
+            ...(parsed.title ? { title: parsed.title } : {}),
+            ...(parsed.part ? { part: parsed.part } : {}),
+            ...(parsed.language ? { language: parsed.language } : {}),
+            ...(parsed.genre ? { genre: parsed.genre } : {}),
+          },
+          $setOnInsert: {
+            code: parsed.code,
+            title: parsed.title || `Kino #${parsed.code}`,
+            downloads: 0,
+          },
         },
-      },
-      { upsert: true, new: true }
-    );
+        { upsert: true, new: true }
+      );
+      console.log(`Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (${mediaType})`);
+      return;
+    }
 
-    console.log(
-      `Kanal (@${chatUsername}) yangilandi: #${parsed.code} (${
-        mediaId ? mediaType : hasPhoto ? "rasm/post" : "matn"
-      })`
-    );
+    // B) @kino_portal_uz -> faqat web uchun rasm va katalog ma'lumotlari
+    if (isCatalogChannel) {
+      let photoFileId = "";
+      let photoUrl = parsed.imageUrl || "";
+
+      if (hasPhoto) {
+        const bestPhoto = msg.photo[msg.photo.length - 1];
+        photoFileId = bestPhoto.file_id;
+        try {
+          photoUrl = await bot.getFileLink(bestPhoto.file_id);
+        } catch (photoErr) {
+          console.error("Rasm havolasini olishda xato:", photoErr.message);
+        }
+      }
+
+      const catalogFields = {
+        ...(parsed.title ? { title: parsed.title } : {}),
+        ...(parsed.part ? { part: parsed.part } : {}),
+        ...(parsed.country ? { country: parsed.country } : {}),
+        ...(parsed.genre ? { genre: parsed.genre } : {}),
+        ...(parsed.language ? { language: parsed.language } : {}),
+        ...(parsed.playerUrl ? { playerUrl: parsed.playerUrl } : {}),
+        ...(parsed.downloadUrl ? { downloadUrl: parsed.downloadUrl } : {}),
+        ...(photoFileId ? { telegramPhotoFileId: photoFileId } : {}),
+        ...(photoUrl ? { imageUrl: photoUrl } : {}),
+        ...(text ? { rawText: text } : {}),
+        telegramMessageId: msg.message_id,
+        channelUsername: chatUsername,
+      };
+
+      await Movie.findOneAndUpdate(
+        { code: parsed.code },
+        {
+          $set: catalogFields,
+          $setOnInsert: {
+            code: parsed.code,
+            title: parsed.title || `Kino #${parsed.code}`,
+            downloads: 0,
+          },
+        },
+        { upsert: true, new: true }
+      );
+
+      console.log(`Katalog (@${chatUsername}) yangilandi: #${parsed.code}`);
+    }
   } catch (err) {
     console.error("Kanal postini saqlashda xato:", err);
   }
@@ -478,7 +505,9 @@ bot.on("channel_post", async (msg) => {
 bot.on("deleted_channel_post", async (msg) => {
   try {
     const chatUsername = (msg.chat?.username || "").toLowerCase();
-    if (TARGET_CHANNEL && chatUsername && chatUsername !== TARGET_CHANNEL) return;
+    const isCatalogChannel = TARGET_CHANNEL && chatUsername === TARGET_CHANNEL;
+    const isStorageChannel = STORAGE_CHANNEL && chatUsername === STORAGE_CHANNEL;
+    if (!isCatalogChannel && !isStorageChannel) return;
 
     const messageIds = Array.isArray(msg.message_ids)
       ? msg.message_ids
@@ -488,23 +517,28 @@ bot.on("deleted_channel_post", async (msg) => {
 
     if (messageIds.length === 0) return;
 
-    // Agar faqat video posti o'chirilgan bo'lsa, telegramFileId ni tozalaymiz;
-    // agar asosiy/rasm posti o'chirilgan bo'lsa, kinoni bazadan o'chiramiz.
-    await Movie.updateMany(
-      { videoMessageId: { $in: messageIds } },
-      { $set: { telegramFileId: "", telegramMediaType: "" }, $unset: { videoMessageId: "" } }
-    );
+    if (isStorageChannel) {
+      const updated = await Movie.updateMany(
+        { storageMessageId: { $in: messageIds } },
+        {
+          $set: { telegramFileId: "", telegramMediaType: "" },
+          $unset: { storageMessageId: "" },
+        }
+      );
+      console.log(
+        `Ombor (@${chatUsername}) dan video o'chirildi (ID: ${messageIds.join(", ")}), yangilangan: ${updated.modifiedCount}`
+      );
+      return;
+    }
 
-    const result = await Movie.deleteMany({
-      $or: [
-        { telegramMessageId: { $in: messageIds } },
-        { photoMessageId: { $in: messageIds } },
-      ],
-    });
-
-    console.log(
-      `Kanaldan o'chirildi (ID: ${messageIds.join(", ")}), bazadan o'chirilgan soni: ${result.deletedCount}`
-    );
+    if (isCatalogChannel) {
+      const deleted = await Movie.deleteMany({
+        telegramMessageId: { $in: messageIds },
+      });
+      console.log(
+        `Katalog (@${chatUsername}) dan post o'chirildi (ID: ${messageIds.join(", ")}), o'chirilgan: ${deleted.deletedCount}`
+      );
+    }
   } catch (err) {
     console.error("O'chirilgan kanal postini bazadan o'chirishda xato:", err);
   }
