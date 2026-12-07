@@ -64,6 +64,7 @@ const movieSchema = new mongoose.Schema(
     playerUrl: { type: String, default: "" },
     downloadUrl: { type: String, default: "" },
     imageUrl: { type: String, default: "" },
+    telegramPhotoFileId: { type: String, default: "" },
     telegramFileId: { type: String, default: "" },
     telegramMediaType: { type: String, default: "" },
     storageMessageId: { type: Number },
@@ -77,9 +78,7 @@ const movieSchema = new mongoose.Schema(
 
 const Movie = mongoose.model("Movie", movieSchema);
 
-// Har bir chat/kanal uchun o'chirish kodi kutilayotgan holat
 const pendingDeleteByChat = new Map();
-// Obuna bo'lgunga qadar foydalanuvchi so'ragan kino kodini saqlash
 const pendingMovieCodeByUser = new Map();
 
 function parseMoviePost(text = "") {
@@ -163,7 +162,6 @@ function parseMoviePost(text = "") {
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
-// "/" bosilganda bot menyusida ko'rinadigan buyruqlar ro'yxati
 bot
   .setMyCommands([
     { command: "start", description: "Botni ishga tushirish yoki kod bilan kino olish" },
@@ -310,14 +308,14 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       }
     }
 
-    if (movie.imageUrl) {
+    if (movie.telegramPhotoFileId) {
       try {
-        return await bot.sendPhoto(chatId, movie.imageUrl, {
+        return await bot.sendPhoto(chatId, movie.telegramPhotoFileId, {
           caption,
           parse_mode: "HTML",
         });
-      } catch (photoErr) {
-        console.error("Rasm URL yuborishda xato:", photoErr.message);
+      } catch (photoFileErr) {
+        console.error("Photo file_id yuborishda xato:", photoFileErr.message);
       }
     }
 
@@ -388,7 +386,6 @@ bot.on("channel_post", async (msg) => {
 
     if (!text && !mediaId) return;
 
-    // 1. Darhol kod bilan: "O'chirish: 110" yoki "/delete 110"
     const directDeleteMatch = text.match(
       /^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*#?(\S+)/i
     );
@@ -405,7 +402,6 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 2. Faqat "O'chirish" yoki "/delete" deb yuborilsa -> kod so'rash
     if (/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
       pendingDeleteByChat.set(chatId, Date.now());
       await bot.sendMessage(
@@ -415,7 +411,6 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 3. Oldin "O'chirish" so'ralgan bo'lsa, keyingi xabardagi kodni o'chirish
     if (pendingDeleteByChat.has(chatId)) {
       const cleanCode = text.replace(/^#/, "").trim();
       pendingDeleteByChat.delete(chatId);
@@ -431,7 +426,6 @@ bot.on("channel_post", async (msg) => {
 
     const parsed = parseMoviePost(text);
 
-    // @kino_portal_joylash kanalidan kelgan to'liq video yoki faylni kodga ulash
     if (isStorageChannel && mediaId && parsed.code) {
       await Movie.findOneAndUpdate(
         { code: parsed.code },
@@ -457,12 +451,14 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 4. Oddiy kino postini parse qilish va saqlash
     if (!parsed.code || !parsed.title) return;
 
+    let photoFileId = "";
     let photoUrl = parsed.imageUrl || "";
-    if (!photoUrl && Array.isArray(msg.photo) && msg.photo.length > 0) {
+
+    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
       const bestPhoto = msg.photo[msg.photo.length - 1];
+      photoFileId = bestPhoto.file_id;
       try {
         photoUrl = await bot.getFileLink(bestPhoto.file_id);
       } catch (photoErr) {
@@ -475,7 +471,8 @@ bot.on("channel_post", async (msg) => {
       {
         $set: {
           ...parsed,
-          imageUrl: photoUrl,
+          ...(photoFileId ? { telegramPhotoFileId: photoFileId } : {}),
+          ...(photoUrl ? { imageUrl: photoUrl } : {}),
           ...(mediaId ? { telegramFileId: mediaId, telegramMediaType: mediaType } : {}),
           rawText: text,
           telegramMessageId: msg.message_id,
@@ -612,6 +609,37 @@ bot.on("message", async (msg) => {
 
 app.get("/", (req, res) => {
   res.json({ status: "ok", service: "Kino Portal API", bot: `@${BOT_USERNAME}` });
+});
+
+// Har bir kino uchun doim yangi rasm havolasini olib uzatish
+app.get("/api/movies/:code/image", async (req, res) => {
+  try {
+    const code = req.params.code.replace(/^#/, "").trim();
+    const movie = await Movie.findOne({ code });
+    if (!movie) return res.status(404).json({ error: "Kino topilmadi" });
+
+    if (movie.telegramPhotoFileId) {
+      const freshUrl = await bot.getFileLink(movie.telegramPhotoFileId);
+      const imgResponse = await fetch(freshUrl);
+      if (imgResponse.ok) {
+        const contentType =
+          imgResponse.headers.get("content-type") || "image/jpeg";
+        const buffer = Buffer.from(await imgResponse.arrayBuffer());
+        res.set("Content-Type", contentType);
+        res.set("Cache-Control", "public, max-age=300");
+        return res.send(buffer);
+      }
+    }
+
+    if (movie.imageUrl) {
+      return res.redirect(movie.imageUrl);
+    }
+
+    return res.status(404).json({ error: "Rasm topilmadi" });
+  } catch (err) {
+    console.error("Rasmni uzatishda xato:", err.message);
+    res.status(500).json({ error: "Rasmni yuklashda xato" });
+  }
 });
 
 app.get("/api/movies", async (req, res) => {
