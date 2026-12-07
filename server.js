@@ -43,7 +43,7 @@ const movieSchema = new mongoose.Schema(
 
 const Movie = mongoose.model("Movie", movieSchema);
 
-// Har bir kanal uchun o'chirish kodi kutilayotgan holat
+// Har bir chat/kanal uchun o'chirish kodi kutilayotgan holat
 const pendingDeleteByChat = new Map();
 
 function parseMoviePost(text = "") {
@@ -103,6 +103,17 @@ function parseMoviePost(text = "") {
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
+// "/" bosilganda bot menyusida ko'rinadigan buyruqlar ro'yxati
+bot
+  .setMyCommands([
+    { command: "start", description: "Botni ishga tushirish yoki kod bilan kino olish" },
+    { command: "help", description: "Mavjud buyruqlar va foydalanish qo'llanmasi" },
+    { command: "list", description: "Oxirgi qo'shilgan kinolar ro'yxati" },
+    { command: "delete", description: "Kod bo'yicha kinoni o'chirish (masalan: /delete 111)" },
+  ])
+  .then(() => console.log("Bot buyruqlari ro'yxati o'rnatildi"))
+  .catch((err) => console.error("Buyruqlarni o'rnatishda xato:", err.message));
+
 async function sendMovieToUser(chatId, codeInput) {
   const code = codeInput.replace(/^#/, "").trim();
   const movie = await Movie.findOne({ code });
@@ -145,9 +156,9 @@ bot.on("channel_post", async (msg) => {
     const text = (msg.text || msg.caption || "").trim();
     if (!text) return;
 
-    // 1. Darhol kod bilan: "O'chirish: 110" yoki "Ochirish: #110"
-    const directDeleteMatch = text.match(/^(?:o['’`]?chirish|delete)\s*:\s*#?(\S+)/i);
-    if (directDeleteMatch) {
+    // 1. Darhol kod bilan: "O'chirish: 110" yoki "/delete 110"
+    const directDeleteMatch = text.match(/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*#?(\S+)/i);
+    if (directDeleteMatch && directDeleteMatch[1]) {
       const targetCode = directDeleteMatch[1].trim();
       const deleted = await Movie.findOneAndDelete({ code: targetCode });
       pendingDeleteByChat.delete(chatId);
@@ -160,8 +171,8 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 2. Faqat "O'chirish" deb yuborilsa -> kod so'rash
-    if (/^(?:o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
+    // 2. Faqat "O'chirish" yoki "/delete" deb yuborilsa -> kod so'rash
+    if (/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
       pendingDeleteByChat.set(chatId, Date.now());
       await bot.sendMessage(
         chatId,
@@ -170,7 +181,7 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 3. Agar oldin "O'chirish" so'ralgan bo'lsa, keyingi xabardagi kodni o'chirish
+    // 3. Oldin "O'chirish" so'ralgan bo'lsa, keyingi xabardagi kodni o'chirish
     if (pendingDeleteByChat.has(chatId)) {
       const cleanCode = text.replace(/^#/, "").trim();
       pendingDeleteByChat.delete(chatId);
@@ -249,14 +260,71 @@ bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
   if (!param) {
     return bot.sendMessage(
       msg.chat.id,
-      `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz! Kino kodini yuboring (masalan: 101).`
+      `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz!\n\nMavjud buyruqlar:\n/start [kod] — kod bo'yicha kino olish\n/list — so'nggi kinolar ro'yxati\n/delete [kod] — kinoni o'chirish\n/help — yordam`
     );
   }
   await sendMovieToUser(msg.chat.id, param);
 });
 
+bot.onText(/\/help/, async (msg) => {
+  return bot.sendMessage(
+    msg.chat.id,
+    `📌 <b>Mavjud buyruqlar:</b>\n\n` +
+      `• <code>/start</code> — botni boshlash\n` +
+      `• <code>/start 111</code> — 111 kodli kinoni olish\n` +
+      `• <code>/list</code> — bazadagi oxirgi kinolar\n` +
+      `• <code>/delete 111</code> — 111 kodli kinoni o'chirish\n` +
+      `• Yoki shunchaki kino kodini yuboring (masalan: <code>111</code>).`,
+    { parse_mode: "HTML" }
+  );
+});
+
+bot.onText(/\/list/, async (msg) => {
+  const movies = await Movie.find({}).sort({ createdAt: -1 }).limit(15);
+  if (!movies.length) {
+    return bot.sendMessage(msg.chat.id, "📭 Bazada hozircha kinolar yo'q.");
+  }
+  const text = movies
+    .map((m) => `• <code>${m.code}</code> — <b>${m.title}</b>`)
+    .join("\n");
+  return bot.sendMessage(msg.chat.id, `🎬 <b>So'nggi kinolar:</b>\n\n${text}`, {
+    parse_mode: "HTML",
+  });
+});
+
+bot.onText(/\/delete(?:\s+(.+))?/, async (msg, match) => {
+  const code = (match?.[1] || "").replace(/^#/, "").trim();
+  if (!code) {
+    pendingDeleteByChat.set(msg.chat.id, Date.now());
+    return bot.sendMessage(
+      msg.chat.id,
+      "🗑 O'chirmoqchi bo'lgan kino kodini kiriting (masalan: 111):"
+    );
+  }
+  const deleted = await Movie.findOneAndDelete({ code });
+  return bot.sendMessage(
+    msg.chat.id,
+    deleted
+      ? `✅ #${code} (${deleted.title}) bazadan va saytdan o'chirildi.`
+      : `❌ #${code} kodli kino bazada topilmadi.`
+  );
+});
+
 bot.on("message", async (msg) => {
   if (!msg.text || msg.text.startsWith("/")) return;
+
+  if (pendingDeleteByChat.has(msg.chat.id)) {
+    const code = msg.text.replace(/^#/, "").trim();
+    pendingDeleteByChat.delete(msg.chat.id);
+    const deleted = await Movie.findOneAndDelete({ code });
+    return bot.sendMessage(
+      msg.chat.id,
+      deleted
+        ? `✅ #${code} (${deleted.title}) bazadan va saytdan o'chirildi.`
+        : `❌ #${code} kodli kino bazada topilmadi.`
+    );
+  }
+
   await sendMovieToUser(msg.chat.id, msg.text);
 });
 
