@@ -43,6 +43,9 @@ const movieSchema = new mongoose.Schema(
 
 const Movie = mongoose.model("Movie", movieSchema);
 
+// Har bir kanal uchun o'chirish kodi kutilayotgan holat
+const pendingDeleteByChat = new Map();
+
 function parseMoviePost(text = "") {
   const lines = text
     .split("\n")
@@ -135,24 +138,53 @@ async function sendMovieToUser(chatId, codeInput) {
 
 bot.on("channel_post", async (msg) => {
   try {
+    const chatId = msg.chat?.id;
     const chatUsername = (msg.chat?.username || "").toLowerCase();
     if (TARGET_CHANNEL && chatUsername !== TARGET_CHANNEL) return;
 
     const text = (msg.text || msg.caption || "").trim();
     if (!text) return;
 
-    // Kanaldan buyruq orqali o'chirish: "O'chirish: 110" yoki "Ochirish: #110"
-    const deleteMatch = text.match(/^(?:o['’`]?chirish|delete)\s*:\s*#?(\S+)/i);
-    if (deleteMatch) {
-      const targetCode = deleteMatch[1].trim();
+    // 1. Darhol kod bilan: "O'chirish: 110" yoki "Ochirish: #110"
+    const directDeleteMatch = text.match(/^(?:o['’`]?chirish|delete)\s*:\s*#?(\S+)/i);
+    if (directDeleteMatch) {
+      const targetCode = directDeleteMatch[1].trim();
       const deleted = await Movie.findOneAndDelete({ code: targetCode });
-      console.log(
-        `Kanal buyrug'i bilan o'chirish (#${targetCode}):`,
-        deleted ? "o'chirildi" : "topilmadi"
+      pendingDeleteByChat.delete(chatId);
+      await bot.sendMessage(
+        chatId,
+        deleted
+          ? `✅ #${targetCode} (${deleted.title}) bazadan va saytdan o'chirildi.`
+          : `❌ #${targetCode} kodli kino bazada topilmadi.`
       );
       return;
     }
 
+    // 2. Faqat "O'chirish" deb yuborilsa -> kod so'rash
+    if (/^(?:o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
+      pendingDeleteByChat.set(chatId, Date.now());
+      await bot.sendMessage(
+        chatId,
+        "🗑 O'chirmoqchi bo'lgan kino kodini kiriting (masalan: 111):"
+      );
+      return;
+    }
+
+    // 3. Agar oldin "O'chirish" so'ralgan bo'lsa, keyingi xabardagi kodni o'chirish
+    if (pendingDeleteByChat.has(chatId)) {
+      const cleanCode = text.replace(/^#/, "").trim();
+      pendingDeleteByChat.delete(chatId);
+      const deleted = await Movie.findOneAndDelete({ code: cleanCode });
+      await bot.sendMessage(
+        chatId,
+        deleted
+          ? `✅ #${cleanCode} (${deleted.title}) bazadan va saytdan o'chirildi.`
+          : `❌ #${cleanCode} kodli kino bazada topilmadi.`
+      );
+      return;
+    }
+
+    // 4. Oddiy kino postini parse qilish va saqlash
     const parsed = parseMoviePost(text);
     if (!parsed.code || !parsed.title) return;
 
