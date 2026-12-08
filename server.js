@@ -27,23 +27,13 @@ const STORAGE_CHANNEL = (
 
 const REQUIRED_CHANNELS = [
   {
-    username: "bekmurodov_blog",
-    title: "1-kanal: Bekmurodov Blog",
-    url: "https://t.me/bekmurodov_blog",
-  },
-  {
-    username: "bekmurodov_blog_muhokama",
-    title: "2-kanal: Muhokama",
-    url: "https://t.me/bekmurodov_blog_muhokama",
-  },
-  {
     username: "kino_portal_uz",
-    title: "3-kanal: Kino Portal",
+    title: "1-kanal: Kino Portal",
     url: "https://t.me/kino_portal_uz",
   },
   {
     username: "kino_portal_chat",
-    title: "4-kanal: Kino Portal Chat",
+    title: "2-kanal: Kino Portal Chat",
     url: "https://t.me/kino_portal_chat",
   },
 ];
@@ -250,7 +240,7 @@ async function sendSubscriptionPrompt(chatId, missingChannels) {
 
   return bot.sendMessage(
     chatId,
-    `⚠️ <b>Kinolarni olish uchun quyidagi 4 ta kanalga obuna bo‘ling:</b>\n\n` +
+    `⚠️ <b>Kinolarni olish uchun quyidagi ${REQUIRED_CHANNELS.length} ta kanalga obuna bo‘ling:</b>\n\n` +
       `${listText}\n\n` +
       `Obuna bo‘lgach, pastdagi <b>«✅ Obunani tekshirish»</b> tugmasini bosing.`,
     {
