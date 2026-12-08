@@ -251,7 +251,6 @@ function buildMovieCaption(movie, downloadsCount) {
   );
 }
 
-// Faqat @kino_portal_joylash kanalidan ulangan video/faylni yuboradi
 async function sendMovieToUser(chatId, codeInput, userId = null) {
   try {
     const code = codeInput.replace(/^#/, "").trim();
@@ -380,7 +379,6 @@ bot.on("channel_post", async (msg) => {
 
     if (!text && !mediaId && !hasPhoto) return;
 
-    // 1. Darhol kod bilan o'chirish
     const directDeleteMatch = text.match(
       /^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*#?(\S+)/i
     );
@@ -397,7 +395,6 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 2. Faqat "O'chirish" yoki "/delete" -> kod so'rash
     if (/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
       pendingDeleteByChat.set(chatId, Date.now());
       await bot.sendMessage(
@@ -407,7 +404,6 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // 3. Oldin "O'chirish" so'ralgan bo'lsa -> keyingi xabardagi kodni o'chirish
     if (pendingDeleteByChat.has(chatId)) {
       const cleanCode = text.replace(/^#/, "").trim();
       pendingDeleteByChat.delete(chatId);
@@ -428,21 +424,25 @@ bot.on("channel_post", async (msg) => {
     if (isStorageChannel) {
       if (!mediaId) return;
 
+      const storageSet = {
+        telegramFileId: mediaId,
+        telegramMediaType: mediaType,
+        storageMessageId: msg.message_id,
+        ...(parsed.part ? { part: parsed.part } : {}),
+        ...(parsed.language ? { language: parsed.language } : {}),
+        ...(parsed.genre ? { genre: parsed.genre } : {}),
+      };
+      if (parsed.title) {
+        storageSet.title = parsed.title;
+      }
+
       await Movie.findOneAndUpdate(
         { code: parsed.code },
         {
-          $set: {
-            telegramFileId: mediaId,
-            telegramMediaType: mediaType,
-            storageMessageId: msg.message_id,
-            ...(parsed.title ? { title: parsed.title } : {}),
-            ...(parsed.part ? { part: parsed.part } : {}),
-            ...(parsed.language ? { language: parsed.language } : {}),
-            ...(parsed.genre ? { genre: parsed.genre } : {}),
-          },
+          $set: storageSet,
           $setOnInsert: {
             code: parsed.code,
-            title: parsed.title || `Kino #${parsed.code}`,
+            ...(!parsed.title ? { title: `Kino #${parsed.code}` } : {}),
             downloads: 0,
           },
         },
@@ -467,8 +467,7 @@ bot.on("channel_post", async (msg) => {
         }
       }
 
-      const catalogFields = {
-        ...(parsed.title ? { title: parsed.title } : {}),
+      const catalogSet = {
         ...(parsed.part ? { part: parsed.part } : {}),
         ...(parsed.country ? { country: parsed.country } : {}),
         ...(parsed.genre ? { genre: parsed.genre } : {}),
@@ -481,14 +480,17 @@ bot.on("channel_post", async (msg) => {
         telegramMessageId: msg.message_id,
         channelUsername: chatUsername,
       };
+      if (parsed.title) {
+        catalogSet.title = parsed.title;
+      }
 
       await Movie.findOneAndUpdate(
         { code: parsed.code },
         {
-          $set: catalogFields,
+          $set: catalogSet,
           $setOnInsert: {
             code: parsed.code,
-            title: parsed.title || `Kino #${parsed.code}`,
+            ...(!parsed.title ? { title: `Kino #${parsed.code}` } : {}),
             downloads: 0,
           },
         },
