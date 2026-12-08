@@ -24,6 +24,7 @@ const STORAGE_CHANNEL = (
 )
   .replace(/^@/, "")
   .toLowerCase();
+const DELETE_PASSWORD = String(process.env.DELETE_PASSWORD || "950778177").trim();
 
 const REQUIRED_CHANNELS = [
   {
@@ -68,7 +69,9 @@ const movieSchema = new mongoose.Schema(
 
 const Movie = mongoose.model("Movie", movieSchema);
 
+// Har bir chat uchun o'chirish jarayoni: { step: "password" | "code", code?: string, createdAt: number }
 const pendingDeleteByChat = new Map();
+// Obuna bo'lgunga qadar foydalanuvchi so'ragan kino kodini saqlash
 const pendingMovieCodeByUser = new Map();
 
 function parseMoviePost(text = "") {
@@ -351,6 +354,77 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
   }
 }
 
+async function deleteMovieByCode(codeInput) {
+  const code = (codeInput || "").replace(/^#/, "").trim();
+  if (!code) {
+    return { ok: false, message: "❌ Kino kodi kiritilmadi." };
+  }
+  const deleted = await Movie.findOneAndDelete({ code });
+  if (!deleted) {
+    return { ok: false, message: `❌ #${code} kodli kino bazada topilmadi.` };
+  }
+  return {
+    ok: true,
+    deleted,
+    message: `✅ #${code} (${deleted.title}) bazadan va saytdan o'chirildi.`,
+  };
+}
+
+function startDeleteFlow(chatId, targetCode = "") {
+  const cleanCode = (targetCode || "").replace(/^#/, "").trim();
+  pendingDeleteByChat.set(chatId, {
+    step: "password",
+    code: cleanCode,
+    createdAt: Date.now(),
+  });
+  return cleanCode
+    ? `🔐 #${cleanCode} kodli kinoni o‘chirish uchun parolni kiriting:`
+    : `🔐 Kinoni o‘chirish uchun parolni kiriting:`;
+}
+
+async function handlePendingDeleteInput(chatId, rawText) {
+  const state = pendingDeleteByChat.get(chatId);
+  if (!state) return false;
+
+  const input = (rawText || "").trim();
+
+  if (state.step === "password") {
+    if (input !== DELETE_PASSWORD) {
+      pendingDeleteByChat.delete(chatId);
+      await bot.sendMessage(chatId, "❌ Parol noto‘g‘ri! O‘chirish bekor qilindi.");
+      return true;
+    }
+
+    if (state.code) {
+      pendingDeleteByChat.delete(chatId);
+      const res = await deleteMovieByCode(state.code);
+      await bot.sendMessage(chatId, res.message);
+      return true;
+    }
+
+    pendingDeleteByChat.set(chatId, {
+      step: "code",
+      code: "",
+      createdAt: Date.now(),
+    });
+    await bot.sendMessage(
+      chatId,
+      "✅ Parol tasdiqlandi. Endi o‘chirmoqchi bo‘lgan kino kodini kiriting (masalan: 111):"
+    );
+    return true;
+  }
+
+  if (state.step === "code") {
+    pendingDeleteByChat.delete(chatId);
+    const res = await deleteMovieByCode(input);
+    await bot.sendMessage(chatId, res.message);
+    return true;
+  }
+
+  pendingDeleteByChat.delete(chatId);
+  return false;
+}
+
 bot.on("callback_query", async (query) => {
   try {
     if (query.data !== "check_subscriptions") return;
@@ -409,41 +483,17 @@ bot.on("channel_post", async (msg) => {
 
     if (!text && !mediaId && !hasPhoto) return;
 
-    const directDeleteMatch = text.match(
-      /^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*#?(\S+)/i
-    );
-    if (directDeleteMatch && directDeleteMatch[1]) {
-      const targetCode = directDeleteMatch[1].trim();
-      const deleted = await Movie.findOneAndDelete({ code: targetCode });
-      pendingDeleteByChat.delete(chatId);
-      await bot.sendMessage(
-        chatId,
-        deleted
-          ? `✅ #${targetCode} (${deleted.title}) bazadan va saytdan o'chirildi.`
-          : `❌ #${targetCode} kodli kino bazada topilmadi.`
-      );
-      return;
-    }
-
-    if (/^(?:\/delete|o['’`]?chirish|delete)\s*:?\s*$/i.test(text)) {
-      pendingDeleteByChat.set(chatId, Date.now());
-      await bot.sendMessage(
-        chatId,
-        "🗑 O'chirmoqchi bo'lgan kino kodini kiriting (masalan: 111):"
-      );
-      return;
-    }
-
     if (pendingDeleteByChat.has(chatId)) {
-      const cleanCode = text.replace(/^#/, "").trim();
-      pendingDeleteByChat.delete(chatId);
-      const deleted = await Movie.findOneAndDelete({ code: cleanCode });
-      await bot.sendMessage(
-        chatId,
-        deleted
-          ? `✅ #${cleanCode} (${deleted.title}) bazadan va saytdan o'chirildi.`
-          : `❌ #${cleanCode} kodli kino bazada topilmadi.`
-      );
+      await handlePendingDeleteInput(chatId, text);
+      return;
+    }
+
+    const deleteMatch = text.match(
+      /^(?:\/delete|o['’`]?chirish|delete)\s*(?::?\s*#?(\S+))?$/i
+    );
+    if (deleteMatch) {
+      const targetCode = (deleteMatch[1] || "").trim();
+      await bot.sendMessage(chatId, startDeleteFlow(chatId, targetCode));
       return;
     }
 
@@ -575,6 +625,7 @@ bot.on("deleted_channel_post", async (msg) => {
 });
 
 bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
+  pendingDeleteByChat.delete(msg.chat.id);
   const chatId = msg.chat.id;
   const userId = msg.from?.id;
   const param = (match?.[1] || "").trim();
@@ -598,7 +649,7 @@ bot.onText(/\/help/, async (msg) => {
       `• <code>/start</code> — botni boshlash\n` +
       `• <code>/start 111</code> — 111 kodli kinoni olish\n` +
       `• <code>/list</code> — bazadagi oxirgi kinolar\n` +
-      `• <code>/delete 111</code> — 111 kodli kinoni o'chirish\n` +
+      `• <code>/delete 111</code> — 111 kodli kinoni o'chirish (parol so'raladi)\n` +
       `• Yoki shunchaki kino kodini yuboring (masalan: <code>111</code>).`,
     { parse_mode: "HTML" }
   );
@@ -629,39 +680,26 @@ bot.onText(/\/list/, async (msg) => {
 
 bot.onText(/\/delete(?:\s+(.+))?/, async (msg, match) => {
   const code = (match?.[1] || "").replace(/^#/, "").trim();
-  if (!code) {
-    pendingDeleteByChat.set(msg.chat.id, Date.now());
-    return bot.sendMessage(
-      msg.chat.id,
-      "🗑 O'chirmoqchi bo'lgan kino kodini kiriting (masalan: 111):"
-    );
-  }
-  const deleted = await Movie.findOneAndDelete({ code });
-  return bot.sendMessage(
-    msg.chat.id,
-    deleted
-      ? `✅ #${code} (${deleted.title}) bazadan va saytdan o'chirildi.`
-      : `❌ #${code} kodli kino bazada topilmadi.`
-  );
+  return bot.sendMessage(msg.chat.id, startDeleteFlow(msg.chat.id, code));
 });
 
 bot.on("message", async (msg) => {
   if (!msg.text || msg.text.startsWith("/")) return;
 
   if (pendingDeleteByChat.has(msg.chat.id)) {
-    const code = msg.text.replace(/^#/, "").trim();
-    pendingDeleteByChat.delete(msg.chat.id);
-    const deleted = await Movie.findOneAndDelete({ code });
-    return bot.sendMessage(
-      msg.chat.id,
-      deleted
-        ? `✅ #${code} (${deleted.title}) bazadan va saytdan o'chirildi.`
-        : `❌ #${code} kodli kino bazada topilmadi.`
-    );
+    await handlePendingDeleteInput(msg.chat.id, msg.text);
+    return;
   }
 
   await sendMovieToUser(msg.chat.id, msg.text, msg.from?.id);
 });
+
+function isValidDeletePassword(req) {
+  const provided = String(
+    req.query?.password || req.body?.password || req.headers["x-delete-password"] || ""
+  ).trim();
+  return provided === DELETE_PASSWORD;
+}
 
 app.get("/", (req, res) => {
   res.json({ status: "ok", service: "Kino Portal API", bot: `@${BOT_USERNAME}` });
@@ -720,6 +758,9 @@ app.get("/api/movies", async (req, res) => {
 
 app.get("/api/movies/delete/:code", async (req, res) => {
   try {
+    if (!isValidDeletePassword(req)) {
+      return res.status(401).json({ error: "Noto'g'ri parol" });
+    }
     const code = req.params.code.replace(/^#/, "").trim();
     const deleted = await Movie.findOneAndDelete({ code });
     if (!deleted) {
@@ -743,6 +784,9 @@ app.get("/api/movies/:code", async (req, res) => {
 
 app.delete("/api/movies/:code", async (req, res) => {
   try {
+    if (!isValidDeletePassword(req)) {
+      return res.status(401).json({ error: "Noto'g'ri parol" });
+    }
     const deleted = await Movie.findOneAndDelete({ code: req.params.code });
     if (!deleted) {
       return res.status(404).json({ error: "Bunday kodli kino topilmadi" });
