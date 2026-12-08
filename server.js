@@ -160,7 +160,47 @@ function parseMoviePost(text = "") {
   return data;
 }
 
-const bot = new TelegramBot(BOT_TOKEN, { polling: true });
+const bot = new TelegramBot(BOT_TOKEN, { polling: false });
+
+let isRestartingPolling = false;
+let last409LogAt = 0;
+
+bot.on("polling_error", (error) => {
+  const msg = error?.message || "";
+  if (msg.includes("409 Conflict")) {
+    const now = Date.now();
+    if (now - last409LogAt > 15000) {
+      last409LogAt = now;
+      console.warn(
+        "409 Conflict: Boshqa nusxa ham polling qilmoqda. 5 soniyadan so'ng qayta ulanadi..."
+      );
+    }
+    if (!isRestartingPolling) {
+      isRestartingPolling = true;
+      bot
+        .stopPolling()
+        .catch(() => {})
+        .finally(() => {
+          setTimeout(() => {
+            isRestartingPolling = false;
+            bot.startPolling({ restart: true }).catch(() => {});
+          }, 5000);
+        });
+    }
+  } else {
+    console.error("Polling xatosi:", msg);
+  }
+});
+
+async function startBotSafely() {
+  try {
+    await bot.deleteWebHook({ drop_pending_updates: true });
+    await bot.startPolling({ restart: true });
+    console.log("Telegram bot polling rejimida ishga tushdi.");
+  } catch (err) {
+    console.error("Botni ishga tushirishda xato:", err.message);
+  }
+}
 
 bot
   .setMyCommands([
@@ -420,7 +460,6 @@ bot.on("channel_post", async (msg) => {
     const parsed = parseMoviePost(text);
     if (!parsed.code) return;
 
-    // A) @kino_portal_joylash -> faqat video/fayl saqlash
     if (isStorageChannel) {
       if (!mediaId) return;
 
@@ -452,7 +491,6 @@ bot.on("channel_post", async (msg) => {
       return;
     }
 
-    // B) @kino_portal_uz -> faqat web uchun rasm va katalog ma'lumotlari
     if (isCatalogChannel) {
       let photoFileId = "";
       let photoUrl = parsed.imageUrl || "";
@@ -725,6 +763,7 @@ app.delete("/api/movies/:code", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`Server ${PORT}-portda ishga tushdi`);
+  await startBotSafely();
 });
