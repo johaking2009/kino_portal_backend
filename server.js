@@ -711,21 +711,34 @@ app.get("/api/movies/:code/image", async (req, res) => {
     const movie = await Movie.findOne({ code });
     if (!movie) return res.status(404).json({ error: "Kino topilmadi" });
 
+    let freshUrl = "";
     if (movie.telegramPhotoFileId) {
-      const freshUrl = await bot.getFileLink(movie.telegramPhotoFileId);
-      const imgResponse = await fetch(freshUrl);
-      if (imgResponse.ok) {
-        const contentType =
-          imgResponse.headers.get("content-type") || "image/jpeg";
-        const buffer = Buffer.from(await imgResponse.arrayBuffer());
-        res.set("Content-Type", contentType);
-        res.set("Cache-Control", "public, max-age=300");
-        return res.send(buffer);
+      try {
+        freshUrl = await bot.getFileLink(movie.telegramPhotoFileId);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        const imgResponse = await fetch(freshUrl, { signal: controller.signal });
+        clearTimeout(timeout);
+
+        if (imgResponse.ok) {
+          const contentType =
+            imgResponse.headers.get("content-type") || "image/jpeg";
+          const buffer = Buffer.from(await imgResponse.arrayBuffer());
+          res.set("Content-Type", contentType);
+          res.set("Cache-Control", "public, max-age=300");
+          return res.send(buffer);
+        }
+      } catch (fetchErr) {
+        console.warn(
+          "Rasmni proxy orqali olishda vaqtinchalik xato, redirect qilinadi:",
+          fetchErr.message
+        );
       }
     }
 
-    if (movie.imageUrl) {
-      return res.redirect(movie.imageUrl);
+    const fallbackUrl = freshUrl || movie.imageUrl;
+    if (fallbackUrl) {
+      return res.redirect(fallbackUrl);
     }
 
     return res.status(404).json({ error: "Rasm topilmadi" });
