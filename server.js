@@ -198,9 +198,11 @@ async function startBotSafely() {
 bot
   .setMyCommands([
     { command: "start", description: "Botni ishga tushirish yoki kod bilan kino olish" },
-    { command: "help", description: "Mavjud buyruqlar va foydalanish qo'llanmasi" },
     { command: "list", description: "Oxirgi qo'shilgan kinolar ro'yxati" },
-    { command: "delete", description: "Kod bo'yicha kinoni o'chirish (masalan: /delete 111)" },
+    { command: "top", description: "Eng ko'p yuklab olingan top kinolar" },
+    { command: "random", description: "Tasodifiy kino tanlash" },
+    { command: "delete", description: "Kod bo'yicha kinoni o'chirish (parol bilan)" },
+    { command: "help", description: "Mavjud buyruqlar va yordam" },
   ])
   .then(() => console.log("Bot buyruqlari ro'yxati o'rnatildi"))
   .catch((err) => console.error("Buyruqlarni o'rnatishda xato:", err.message));
@@ -636,7 +638,7 @@ bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
   if (!param) {
     return bot.sendMessage(
       chatId,
-      `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz!\n\nMavjud buyruqlar:\n/start [kod] — kod bo'yicha kino olish\n/list — so'nggi kinolar ro'yxati\n/delete [kod] — kinoni o'chirish\n/help — yordam`
+      `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz!\n\nMavjud buyruqlar:\n/start [kod] — kod bo'yicha kino olish\n/list — so'nggi kinolar ro'yxati\n/top — eng ko'p yuklab olingan kinolar\n/random — tasodifiy kino\n/delete [kod] — kinoni o'chirish\n/help — yordam`
     );
   }
   await sendMovieToUser(chatId, param, userId);
@@ -649,6 +651,8 @@ bot.onText(/\/help/, async (msg) => {
       `• <code>/start</code> — botni boshlash\n` +
       `• <code>/start 111</code> — 111 kodli kinoni olish\n` +
       `• <code>/list</code> — bazadagi oxirgi kinolar\n` +
+      `• <code>/top</code> — eng ko'p yuklab olingan top kinolar\n` +
+      `• <code>/random</code> — tasodifiy kino tanlash\n` +
       `• <code>/delete 111</code> — 111 kodli kinoni o'chirish (parol so'raladi)\n` +
       `• Yoki shunchaki kino kodini yuboring (masalan: <code>111</code>).`,
     { parse_mode: "HTML" }
@@ -676,6 +680,74 @@ bot.onText(/\/list/, async (msg) => {
   return bot.sendMessage(msg.chat.id, `🎬 <b>So'nggi kinolar:</b>\n\n${text}`, {
     parse_mode: "HTML",
   });
+});
+
+bot.onText(/\/top/, async (msg) => {
+  try {
+    const topMovies = await Movie.find({ telegramFileId: { $nin: ["", null] } })
+      .sort({ downloads: -1, createdAt: -1 })
+      .limit(10);
+
+    if (!topMovies.length) {
+      return bot.sendMessage(
+        msg.chat.id,
+        "📭 Bazada hozircha top kinolar yo'q."
+      );
+    }
+
+    const lines = topMovies.map(
+      (m, i) =>
+        `${i + 1}. <code>${m.code}</code> — <b>${m.title}</b>${
+          m.part ? ` (${m.part})` : ""
+        } — 📥 <b>${m.downloads || 0}</b>`
+    );
+
+    return bot.sendMessage(
+      msg.chat.id,
+      `🔥 <b>Eng ko'p yuklab olingan top kinolar:</b>\n\n${lines.join("\n")}\n\n` +
+        `Kinoni olish uchun kodini yuboring (masalan: <code>${topMovies[0].code}</code>).`,
+      { parse_mode: "HTML" }
+    );
+  } catch (err) {
+    console.error("/top buyrug'ida xato:", err);
+    return bot.sendMessage(
+      msg.chat.id,
+      "❌ Top kinolar ro'yxatini olishda xatolik yuz berdi."
+    );
+  }
+});
+
+bot.onText(/\/random/, async (msg) => {
+  try {
+    const chatId = msg.chat.id;
+    const userId = msg.from?.id;
+
+    if (userId) {
+      const allowed = await ensureSubscribed(chatId, userId, "");
+      if (!allowed) return;
+    }
+
+    const randomDocs = await Movie.aggregate([
+      { $match: { telegramFileId: { $nin: ["", null] } } },
+      { $sample: { size: 1 } },
+    ]);
+
+    const picked = randomDocs?.[0];
+    if (!picked?.code) {
+      return bot.sendMessage(
+        chatId,
+        "📭 Bazada hozircha tasodifiy tanlash uchun videosi bor kinolar yo'q."
+      );
+    }
+
+    await sendMovieToUser(chatId, String(picked.code), userId);
+  } catch (err) {
+    console.error("/random buyrug'ida xato:", err);
+    return bot.sendMessage(
+      msg.chat.id,
+      "❌ Tasodifiy kinoni tanlashda xatolik yuz berdi."
+    );
+  }
 });
 
 bot.onText(/\/delete(?:\s+(.+))?/, async (msg, match) => {
