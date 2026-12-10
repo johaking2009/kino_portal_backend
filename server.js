@@ -316,7 +316,7 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
     if (!movie.telegramFileId) {
       return await bot.sendMessage(
         chatId,
-        `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosining videosi hali <b>@${STORAGE_CHANNEL}</b> kanaliga joylanmagan.`,
+        `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosining kinosi hali kanalga joylanmagan.`,
         { parse_mode: "HTML" }
       );
     }
