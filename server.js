@@ -69,9 +69,7 @@ const movieSchema = new mongoose.Schema(
 
 const Movie = mongoose.model("Movie", movieSchema);
 
-// Har bir chat uchun o'chirish jarayoni: { step: "password" | "code", code?: string, createdAt: number }
 const pendingDeleteByChat = new Map();
-// Obuna bo'lgunga qadar foydalanuvchi so'ragan kino kodini saqlash
 const pendingMovieCodeByUser = new Map();
 
 function parseMoviePost(text = "") {
@@ -194,6 +192,19 @@ async function startBotSafely() {
     console.error("Botni ishga tushirishda xato:", err.message);
   }
 }
+
+async function shutdownGracefully(signal) {
+  console.log(`${signal} signali qabul qilindi, bot to'xtatilmoqda...`);
+  try {
+    if (bot.isPolling()) {
+      await bot.stopPolling();
+    }
+  } catch (_) {}
+  process.exit(0);
+}
+
+process.on("SIGTERM", () => shutdownGracefully("SIGTERM"));
+process.on("SIGINT", () => shutdownGracefully("SIGINT"));
 
 bot
   .setMyCommands([
@@ -500,7 +511,14 @@ bot.on("channel_post", async (msg) => {
     }
 
     const parsed = parseMoviePost(text);
-    if (!parsed.code) return;
+    if (!parsed.code) {
+      if (hasPhoto) {
+        console.warn(
+          `Kanal (@${chatUsername}) rasm postida kod topilmadi (msg_id: ${msg.message_id}). Matnga "Kodi: ..." yoki "#kod" yozing.`
+        );
+      }
+      return;
+    }
 
     if (isStorageChannel) {
       if (!mediaId) return;
@@ -577,7 +595,9 @@ bot.on("channel_post", async (msg) => {
         { upsert: true, new: true }
       );
 
-      console.log(`Katalog (@${chatUsername}) yangilandi: #${parsed.code}`);
+      console.log(
+        `Katalog (@${chatUsername}) yangilandi: #${parsed.code} (rasm: ${photoFileId ? "Telegram photo" : photoUrl ? "URL" : "yo'q"})`
+      );
     }
   } catch (err) {
     console.error("Kanal postini saqlashda xato:", err);
