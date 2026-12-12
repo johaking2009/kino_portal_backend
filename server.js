@@ -424,12 +424,10 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       );
     }
 
-    // Faqat 1 ta fayl bo'lsa — tugmasiz to'g'ridan-to'g'ri yuboriladi
     if (partsList.length === 1) {
       return await deliverSinglePart(chatId, movie, partsList[0], partsList[0].label);
     }
 
-    // Bir xil kod ostida 2 va undan ortiq fayl bo'lsa — qism tugmalari + veb-qidiruv tugmasi chiqadi
     const keyboardRows = [];
     for (let i = 0; i < partsList.length; i += 2) {
       const row = [];
@@ -655,7 +653,6 @@ bot.on("channel_post", async (msg) => {
 
       const existing = await Movie.findOne({ code: parsed.code });
 
-      // Agar bazada eski parts massivi yo'q, lekin eski telegramFileId bo'lsa, uni 1-fayl sifatida saqlab olamiz
       let currentParts = [];
       if (existing && Array.isArray(existing.parts) && existing.parts.length > 0) {
         currentParts = existing.parts.filter((p) => p && p.telegramFileId);
