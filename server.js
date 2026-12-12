@@ -44,11 +44,22 @@ mongoose
   .then(() => console.log("MongoDB ulandi"))
   .catch((err) => console.error("MongoDB xatosi:", err));
 
+const moviePartSchema = new mongoose.Schema(
+  {
+    label: { type: String, default: "" },
+    telegramFileId: { type: String, required: true },
+    telegramMediaType: { type: String, default: "video" },
+    storageMessageId: { type: Number },
+  },
+  { _id: false }
+);
+
 const movieSchema = new mongoose.Schema(
   {
     code: { type: String, required: true, unique: true, index: true },
     title: { type: String, required: true },
     part: { type: String, default: "" },
+    parts: { type: [moviePartSchema], default: [] },
     country: { type: String, default: "" },
     genre: { type: String, default: "" },
     language: { type: String, default: "" },
@@ -149,6 +160,32 @@ function parseMoviePost(text = "") {
   }
 
   return data;
+}
+
+function getMoviePartsList(movie) {
+  if (Array.isArray(movie.parts) && movie.parts.length > 0) {
+    return movie.parts
+      .filter((p) => p && p.telegramFileId)
+      .map((p, idx) => ({
+        label: p.label || `${idx + 1}-qism`,
+        telegramFileId: p.telegramFileId,
+        telegramMediaType: p.telegramMediaType || "video",
+        storageMessageId: p.storageMessageId,
+      }));
+  }
+
+  if (movie.telegramFileId) {
+    return [
+      {
+        label: movie.part || "1-qism",
+        telegramFileId: movie.telegramFileId,
+        telegramMediaType: movie.telegramMediaType || "video",
+        storageMessageId: movie.storageMessageId,
+      },
+    ];
+  }
+
+  return [];
 }
 
 const bot = new TelegramBot(BOT_TOKEN, { polling: false });
@@ -284,10 +321,11 @@ async function ensureSubscribed(chatId, userId, codeInput = "") {
   return true;
 }
 
-function buildMovieCaption(movie, downloadsCount) {
+function buildMovieCaption(movie, downloadsCount, partLabel = "") {
+  const effectivePart = partLabel || movie.part || "";
   return (
     `🎬 <b>${movie.title}</b>\n` +
-    (movie.part ? `🎞 Qismi: ${movie.part}\n` : "") +
+    (effectivePart ? `🎞 Qismi: ${effectivePart}\n` : "") +
     `🔢 Kodi: <code>${movie.code}</code>\n` +
     `🎭 Janri: ${movie.genre || "-"}\n` +
     `🗣 Tili: ${movie.language || "-"}` +
@@ -295,6 +333,50 @@ function buildMovieCaption(movie, downloadsCount) {
     `\n📥 Yuklab olishlar: <b>${downloadsCount}</b>` +
     (movie.playerUrl ? `\n\n🎥 Online ko‘rish: ${movie.playerUrl}` : "")
   );
+}
+
+async function deliverSinglePart(chatId, movie, partObj, partLabelOverride = "") {
+  const updatedMovie = await Movie.findOneAndUpdate(
+    { _id: movie._id },
+    { $inc: { downloads: 1 } },
+    { new: true }
+  );
+  const downloadsCount = updatedMovie?.downloads ?? (movie.downloads || 0) + 1;
+  const caption = buildMovieCaption(
+    movie,
+    downloadsCount,
+    partLabelOverride || partObj.label || ""
+  );
+
+  try {
+    if (partObj.telegramMediaType === "document") {
+      return await bot.sendDocument(chatId, partObj.telegramFileId, {
+        caption,
+        parse_mode: "HTML",
+      });
+    }
+    return await bot.sendVideo(chatId, partObj.telegramFileId, {
+      caption,
+      parse_mode: "HTML",
+    });
+  } catch (mediaErr) {
+    console.error(
+      "Media yuborishda xato, zaxira usulga o'tilmoqda:",
+      mediaErr.message
+    );
+    try {
+      return await bot.sendDocument(chatId, partObj.telegramFileId, {
+        caption,
+        parse_mode: "HTML",
+      });
+    } catch (docErr) {
+      console.error("Document yuborishda ham xato:", docErr.message);
+      return await bot.sendMessage(
+        chatId,
+        "⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi. Keyinroq qayta urinib ko‘ring."
+      );
+    }
+  }
 }
 
 async function sendMovieToUser(chatId, codeInput, userId = null) {
@@ -313,7 +395,9 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       return await bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
     }
 
-    if (!movie.telegramFileId) {
+    const partsList = getMoviePartsList(movie);
+
+    if (partsList.length === 0) {
       return await bot.sendMessage(
         chatId,
         `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosi hali kanalga joylanmagan.`,
@@ -321,43 +405,37 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       );
     }
 
-    const updatedMovie = await Movie.findOneAndUpdate(
-      { _id: movie._id },
-      { $inc: { downloads: 1 } },
-      { new: true }
-    );
-    const downloadsCount = updatedMovie?.downloads ?? (movie.downloads || 0) + 1;
-    const caption = buildMovieCaption(movie, downloadsCount);
-
-    try {
-      if (movie.telegramMediaType === "document") {
-        return await bot.sendDocument(chatId, movie.telegramFileId, {
-          caption,
-          parse_mode: "HTML",
-        });
-      }
-      return await bot.sendVideo(chatId, movie.telegramFileId, {
-        caption,
-        parse_mode: "HTML",
-      });
-    } catch (mediaErr) {
-      console.error(
-        "Media yuborishda xato, zaxira usulga o'tilmoqda:",
-        mediaErr.message
-      );
-      try {
-        return await bot.sendDocument(chatId, movie.telegramFileId, {
-          caption,
-          parse_mode: "HTML",
-        });
-      } catch (docErr) {
-        console.error("Document yuborishda ham xato:", docErr.message);
-        return await bot.sendMessage(
-          chatId,
-          "⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi. Keyinroq qayta urinib ko‘ring."
-        );
-      }
+    // 1 ta qism bo'lsa — tugmasiz to'g'ridan-to'g'ri yuboriladi
+    if (partsList.length === 1) {
+      return await deliverSinglePart(chatId, movie, partsList[0]);
     }
+
+    // 2 va undan ortiq qism bo'lsa — 1-qism, 2-qism... tugmalari chiqariladi
+    const keyboardRows = [];
+    for (let i = 0; i < partsList.length; i += 2) {
+      const row = [];
+      for (let j = i; j < Math.min(i + 2, partsList.length); j++) {
+        const buttonText = `${j + 1}-qism`;
+        row.push({
+          text: buttonText,
+          callback_data: `part:${movie.code}:${j}`,
+        });
+      }
+      keyboardRows.push(row);
+    }
+
+    return await bot.sendMessage(
+      chatId,
+      `🎬 <b>${movie.title}</b>\n` +
+        `🔢 Kodi: <code>${movie.code}</code>\n` +
+        `🎞 Ushbu kod bo‘yicha <b>${partsList.length} ta</b> qism mavjud. Kerakli qismni tanlang:`,
+      {
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: keyboardRows,
+        },
+      }
+    );
   } catch (err) {
     console.error("sendMovieToUser xatosi:", err);
     return await bot.sendMessage(
@@ -440,34 +518,69 @@ async function handlePendingDeleteInput(chatId, rawText) {
 
 bot.on("callback_query", async (query) => {
   try {
-    if (query.data !== "check_subscriptions") return;
-
+    const data = query.data || "";
     const chatId = query.message?.chat?.id;
     const userId = query.from?.id;
     if (!chatId || !userId) return;
 
-    const missing = await getMissingRequiredChannels(userId);
-    if (missing.length > 0) {
+    if (data === "check_subscriptions") {
+      const missing = await getMissingRequiredChannels(userId);
+      if (missing.length > 0) {
+        await bot.answerCallbackQuery(query.id, {
+          text: "⚠️ Hali barcha kanallarga obuna bo‘lmadingiz!",
+          show_alert: true,
+        });
+        await sendSubscriptionPrompt(chatId, missing);
+        return;
+      }
+
       await bot.answerCallbackQuery(query.id, {
-        text: "⚠️ Hali barcha kanallarga obuna bo‘lmadingiz!",
-        show_alert: true,
+        text: "✅ Obuna tasdiqlandi!",
       });
-      await sendSubscriptionPrompt(chatId, missing);
+
+      const savedCode = pendingMovieCodeByUser.get(userId);
+      if (savedCode) {
+        pendingMovieCodeByUser.delete(userId);
+        await sendMovieToUser(chatId, savedCode, userId);
+      } else {
+        await bot.sendMessage(
+          chatId,
+          "✅ Obuna tasdiqlandi! Endi kino kodini yuboring (masalan: 1)."
+        );
+      }
       return;
     }
 
-    await bot.answerCallbackQuery(query.id, {
-      text: "✅ Obuna tasdiqlandi!",
-    });
+    if (data.startsWith("part:")) {
+      const [, code, idxStr] = data.split(":");
+      const partIndex = Number(idxStr);
 
-    const savedCode = pendingMovieCodeByUser.get(userId);
-    if (savedCode) {
-      pendingMovieCodeByUser.delete(userId);
-      await sendMovieToUser(chatId, savedCode, userId);
-    } else {
-      await bot.sendMessage(
+      const allowed = await ensureSubscribed(chatId, userId, code);
+      if (!allowed) {
+        await bot.answerCallbackQuery(query.id);
+        return;
+      }
+
+      const movie = await Movie.findOne({ code });
+      const partsList = movie ? getMoviePartsList(movie) : [];
+
+      if (!movie || !Number.isInteger(partIndex) || !partsList[partIndex]) {
+        await bot.answerCallbackQuery(query.id, {
+          text: "❌ Ushbu qism topilmadi.",
+          show_alert: true,
+        });
+        return;
+      }
+
+      await bot.answerCallbackQuery(query.id, {
+        text: `📥 ${partIndex + 1}-qism yuborilmoqda...`,
+      });
+
+      await deliverSinglePart(
         chatId,
-        "✅ Obuna tasdiqlandi! Endi kino kodini yuboring (masalan: 1)."
+        movie,
+        partsList[partIndex],
+        `${partIndex + 1}-qism`
       );
     }
   } catch (err) {
@@ -523,11 +636,41 @@ bot.on("channel_post", async (msg) => {
     if (isStorageChannel) {
       if (!mediaId) return;
 
-      const storageSet = {
+      const existing = await Movie.findOne({ code: parsed.code });
+      const currentParts = existing ? getMoviePartsList(existing) : [];
+      const nextPartNumber = currentParts.length + 1;
+      const partLabel = parsed.part || `${nextPartNumber}-qism`;
+
+      const alreadyByMsgId =
+        existing &&
+        Array.isArray(existing.parts) &&
+        existing.parts.some((p) => p.storageMessageId === msg.message_id);
+
+      let updatedParts = currentParts;
+      if (!alreadyByMsgId) {
+        updatedParts = [
+          ...currentParts,
+          {
+            label: partLabel,
+            telegramFileId: mediaId,
+            telegramMediaType: mediaType,
+            storageMessageId: msg.message_id,
+          },
+        ];
+      }
+
+      const firstPart = updatedParts[0] || {
         telegramFileId: mediaId,
         telegramMediaType: mediaType,
         storageMessageId: msg.message_id,
-        ...(parsed.part ? { part: parsed.part } : {}),
+      };
+
+      const storageSet = {
+        parts: updatedParts,
+        part: updatedParts.length > 1 ? `${updatedParts.length} qism` : partLabel,
+        telegramFileId: firstPart.telegramFileId,
+        telegramMediaType: firstPart.telegramMediaType,
+        storageMessageId: firstPart.storageMessageId,
         ...(parsed.language ? { language: parsed.language } : {}),
         ...(parsed.genre ? { genre: parsed.genre } : {}),
       };
@@ -547,7 +690,10 @@ bot.on("channel_post", async (msg) => {
         },
         { upsert: true, new: true }
       );
-      console.log(`Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (${mediaType})`);
+
+      console.log(
+        `Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (${partLabel}, jami qismlar: ${updatedParts.length})`
+      );
       return;
     }
 
@@ -620,15 +766,40 @@ bot.on("deleted_channel_post", async (msg) => {
     if (messageIds.length === 0) return;
 
     if (isStorageChannel) {
-      const updated = await Movie.updateMany(
-        { storageMessageId: { $in: messageIds } },
-        {
-          $set: { telegramFileId: "", telegramMediaType: "" },
-          $unset: { storageMessageId: "" },
-        }
-      );
+      const affectedMovies = await Movie.find({
+        $or: [
+          { storageMessageId: { $in: messageIds } },
+          { "parts.storageMessageId": { $in: messageIds } },
+        ],
+      });
+
+      for (const m of affectedMovies) {
+        const remainingParts = (m.parts || []).filter(
+          (p) => !messageIds.includes(p.storageMessageId)
+        );
+        const first = remainingParts[0];
+
+        await Movie.updateOne(
+          { _id: m._id },
+          {
+            $set: {
+              parts: remainingParts,
+              telegramFileId: first ? first.telegramFileId : "",
+              telegramMediaType: first ? first.telegramMediaType : "",
+              storageMessageId: first ? first.storageMessageId : null,
+              part:
+                remainingParts.length > 1
+                  ? `${remainingParts.length} qism`
+                  : first
+                  ? first.label || ""
+                  : "",
+            },
+          }
+        );
+      }
+
       console.log(
-        `Ombor (@${chatUsername}) dan video o'chirildi (ID: ${messageIds.join(", ")}), yangilangan: ${updated.modifiedCount}`
+        `Ombor (@${chatUsername}) dan video o'chirildi (ID: ${messageIds.join(", ")})`
       );
       return;
     }
@@ -680,7 +851,12 @@ bot.onText(/\/help/, async (msg) => {
 });
 
 bot.onText(/\/list/, async (msg) => {
-  const movies = await Movie.find({ telegramFileId: { $nin: ["", null] } })
+  const movies = await Movie.find({
+    $or: [
+      { telegramFileId: { $nin: ["", null] } },
+      { "parts.0": { $exists: true } },
+    ],
+  })
     .sort({ createdAt: -1 })
     .limit(15);
   if (!movies.length) {
@@ -690,12 +866,11 @@ bot.onText(/\/list/, async (msg) => {
     );
   }
   const text = movies
-    .map(
-      (m) =>
-        `• <code>${m.code}</code> — <b>${m.title}</b>${
-          m.part ? ` (${m.part})` : ""
-        } — 📥 ${m.downloads || 0}`
-    )
+    .map((m) => {
+      const count = getMoviePartsList(m).length;
+      const partInfo = count > 1 ? ` (${count} qism)` : m.part ? ` (${m.part})` : "";
+      return `• <code>${m.code}</code> — <b>${m.title}</b>${partInfo} — 📥 ${m.downloads || 0}`;
+    })
     .join("\n");
   return bot.sendMessage(msg.chat.id, `🎬 <b>So'nggi kinolar:</b>\n\n${text}`, {
     parse_mode: "HTML",
@@ -704,7 +879,12 @@ bot.onText(/\/list/, async (msg) => {
 
 bot.onText(/\/top/, async (msg) => {
   try {
-    const topMovies = await Movie.find({ telegramFileId: { $nin: ["", null] } })
+    const topMovies = await Movie.find({
+      $or: [
+        { telegramFileId: { $nin: ["", null] } },
+        { "parts.0": { $exists: true } },
+      ],
+    })
       .sort({ downloads: -1, createdAt: -1 })
       .limit(10);
 
@@ -715,12 +895,11 @@ bot.onText(/\/top/, async (msg) => {
       );
     }
 
-    const lines = topMovies.map(
-      (m, i) =>
-        `${i + 1}. <code>${m.code}</code> — <b>${m.title}</b>${
-          m.part ? ` (${m.part})` : ""
-        } — 📥 <b>${m.downloads || 0}</b>`
-    );
+    const lines = topMovies.map((m, i) => {
+      const count = getMoviePartsList(m).length;
+      const partInfo = count > 1 ? ` (${count} qism)` : m.part ? ` (${m.part})` : "";
+      return `${i + 1}. <code>${m.code}</code> — <b>${m.title}</b>${partInfo} — 📥 <b>${m.downloads || 0}</b>`;
+    });
 
     return bot.sendMessage(
       msg.chat.id,
@@ -748,7 +927,14 @@ bot.onText(/\/random/, async (msg) => {
     }
 
     const randomDocs = await Movie.aggregate([
-      { $match: { telegramFileId: { $nin: ["", null] } } },
+      {
+        $match: {
+          $or: [
+            { telegramFileId: { $nin: ["", null] } },
+            { "parts.0": { $exists: true } },
+          ],
+        },
+      },
       { $sample: { size: 1 } },
     ]);
 
