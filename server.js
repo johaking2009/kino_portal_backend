@@ -332,7 +332,7 @@ async function ensureSubscribed(chatId, userId, codeInput = "") {
 }
 
 function buildMovieCaption(movie, downloadsCount, partLabel = "") {
-  const effectivePart = partLabel || movie.part || "";
+  const effectivePart = partLabel || "";
   return (
     `🎬 <b>${movie.title}</b>\n` +
     (effectivePart ? `🎞 Bo‘limi: ${effectivePart}\n` : "") +
@@ -352,11 +352,8 @@ async function deliverSinglePart(chatId, movie, partObj, partLabelOverride = "")
     { new: true }
   );
   const downloadsCount = updatedMovie?.downloads ?? (movie.downloads || 0) + 1;
-  const caption = buildMovieCaption(
-    movie,
-    downloadsCount,
-    partLabelOverride || partObj.label || ""
-  );
+  const chosenPart = partLabelOverride || partObj.label || "";
+  const caption = buildMovieCaption(movie, downloadsCount, chosenPart);
   const replyMarkup = {
     inline_keyboard: [getWebSearchButtonRow()],
   };
@@ -427,12 +424,10 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       );
     }
 
-    // 1 ta bo'lim bo'lsa — to'g'ridan-to'g'ri yuboriladi va tagida veb-qidiruv tugmasi chiqadi
     if (partsList.length === 1) {
-      return await deliverSinglePart(chatId, movie, partsList[0]);
+      return await deliverSinglePart(chatId, movie, partsList[0], partsList[0].label);
     }
 
-    // 2 va undan ortiq bo'lim bo'lsa — 1-bo'lim, 2-bo'lim... tugmalari va eng pastda veb-qidiruv tugmasi
     const keyboardRows = [];
     for (let i = 0; i < partsList.length; i += 2) {
       const row = [];
@@ -686,7 +681,7 @@ bot.on("channel_post", async (msg) => {
 
       const storageSet = {
         parts: updatedParts,
-        part: updatedParts.length > 1 ? `${updatedParts.length} bo‘lim` : partLabel,
+        part: partLabel,
         telegramFileId: firstPart.telegramFileId,
         telegramMediaType: firstPart.telegramMediaType,
         storageMessageId: firstPart.storageMessageId,
@@ -732,8 +727,12 @@ bot.on("channel_post", async (msg) => {
         }
       }
 
+      const existing = await Movie.findOne({ code: parsed.code });
+      const hasStorageParts =
+        existing && Array.isArray(existing.parts) && existing.parts.length > 0;
+
       const catalogSet = {
-        ...(parsed.part ? { part: parsed.part } : {}),
+        ...(!hasStorageParts && parsed.part ? { part: parsed.part } : {}),
         ...(parsed.country ? { country: parsed.country } : {}),
         ...(parsed.genre ? { genre: parsed.genre } : {}),
         ...(parsed.language ? { language: parsed.language } : {}),
@@ -808,12 +807,7 @@ bot.on("deleted_channel_post", async (msg) => {
               telegramFileId: first ? first.telegramFileId : "",
               telegramMediaType: first ? first.telegramMediaType : "",
               storageMessageId: first ? first.storageMessageId : null,
-              part:
-                remainingParts.length > 1
-                  ? `${remainingParts.length} bo‘lim`
-                  : first
-                  ? first.label || ""
-                  : "",
+              part: first ? first.label || "" : "",
             },
           }
         );
@@ -979,7 +973,7 @@ bot.onText(/\/random/, async (msg) => {
   } catch (err) {
     console.error("/random buyrug'ida xato:", err);
     return bot.sendMessage(
-      msg.chat.id,
+      chatId,
       "❌ Tasodifiy kinoni tanlashda xatolik yuz berdi."
     );
   }
