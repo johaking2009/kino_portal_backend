@@ -16,6 +16,7 @@ const BOT_TOKEN =
   process.env.BOT_TOKEN ||
   "9021359919:AAHqWigU0GYK8rJoP_LJwuei3XsIUw78sak";
 const BOT_USERNAME = (process.env.BOT_USERNAME || "Kino_portali_bot").replace(/^@/, "");
+const WEB_PORTAL_URL = process.env.WEB_PORTAL_URL || "https://webkino.vercel.app";
 const TARGET_CHANNEL = (process.env.CHANNEL_USERNAME || "kino_portal_uz")
   .replace(/^@/, "")
   .toLowerCase();
@@ -83,6 +84,10 @@ const Movie = mongoose.model("Movie", movieSchema);
 const pendingDeleteByChat = new Map();
 const pendingMovieCodeByUser = new Map();
 
+function getWebSearchButtonRow() {
+  return [{ text: "🌐 Vebdan kinolarni qidirish", url: WEB_PORTAL_URL }];
+}
+
 function parseMoviePost(text = "") {
   const lines = text
     .split("\n")
@@ -109,6 +114,9 @@ function parseMoviePost(text = "") {
     } else if (lower.startsWith("nomi:") || lower.startsWith("film:")) {
       data.title = clean.split(":").slice(1).join(":").trim();
     } else if (
+      lower.startsWith("bo‘lim:") ||
+      lower.startsWith("bo'lim:") ||
+      lower.startsWith("bolim:") ||
       lower.startsWith("qismi:") ||
       lower.startsWith("qism:") ||
       lower.startsWith("seriyasi:") ||
@@ -138,14 +146,16 @@ function parseMoviePost(text = "") {
     } else if (
       !data.part &&
       (lower.startsWith("holati:") || lower.startsWith("holat:")) &&
-      /qism|seriya/i.test(clean)
+      /bo.?lim|qism|seriya/i.test(clean)
     ) {
       data.part = clean.split(":").slice(1).join(":").trim();
     }
   }
 
   if (!data.part) {
-    const partMatch = text.match(/(\d+\s*-\s*qism|\d+\s*-?\s*qism)/i);
+    const partMatch = text.match(
+      /(\d+\s*-\s*bo['’`]?lim|\d+\s*-?\s*bo['’`]?lim|\d+\s*-\s*qism|\d+\s*-?\s*qism)/i
+    );
     if (partMatch) data.part = partMatch[1].trim();
   }
 
@@ -167,7 +177,7 @@ function getMoviePartsList(movie) {
     return movie.parts
       .filter((p) => p && p.telegramFileId)
       .map((p, idx) => ({
-        label: p.label || `${idx + 1}-qism`,
+        label: p.label || `${idx + 1}-bo‘lim`,
         telegramFileId: p.telegramFileId,
         telegramMediaType: p.telegramMediaType || "video",
         storageMessageId: p.storageMessageId,
@@ -177,7 +187,7 @@ function getMoviePartsList(movie) {
   if (movie.telegramFileId) {
     return [
       {
-        label: movie.part || "1-qism",
+        label: movie.part || "",
         telegramFileId: movie.telegramFileId,
         telegramMediaType: movie.telegramMediaType || "video",
         storageMessageId: movie.storageMessageId,
@@ -325,7 +335,7 @@ function buildMovieCaption(movie, downloadsCount, partLabel = "") {
   const effectivePart = partLabel || movie.part || "";
   return (
     `🎬 <b>${movie.title}</b>\n` +
-    (effectivePart ? `🎞 Qismi: ${effectivePart}\n` : "") +
+    (effectivePart ? `🎞 Bo‘limi: ${effectivePart}\n` : "") +
     `🔢 Kodi: <code>${movie.code}</code>\n` +
     `🎭 Janri: ${movie.genre || "-"}\n` +
     `🗣 Tili: ${movie.language || "-"}` +
@@ -347,17 +357,22 @@ async function deliverSinglePart(chatId, movie, partObj, partLabelOverride = "")
     downloadsCount,
     partLabelOverride || partObj.label || ""
   );
+  const replyMarkup = {
+    inline_keyboard: [getWebSearchButtonRow()],
+  };
 
   try {
     if (partObj.telegramMediaType === "document") {
       return await bot.sendDocument(chatId, partObj.telegramFileId, {
         caption,
         parse_mode: "HTML",
+        reply_markup: replyMarkup,
       });
     }
     return await bot.sendVideo(chatId, partObj.telegramFileId, {
       caption,
       parse_mode: "HTML",
+      reply_markup: replyMarkup,
     });
   } catch (mediaErr) {
     console.error(
@@ -368,12 +383,14 @@ async function deliverSinglePart(chatId, movie, partObj, partLabelOverride = "")
       return await bot.sendDocument(chatId, partObj.telegramFileId, {
         caption,
         parse_mode: "HTML",
+        reply_markup: replyMarkup,
       });
     } catch (docErr) {
       console.error("Document yuborishda ham xato:", docErr.message);
       return await bot.sendMessage(
         chatId,
-        "⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi. Keyinroq qayta urinib ko‘ring."
+        "⚠️ Video faylni yuborishda vaqtinchalik xato yuz berdi. Keyinroq qayta urinib ko‘ring.",
+        { reply_markup: replyMarkup }
       );
     }
   }
@@ -392,7 +409,9 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
     const movie = await Movie.findOne({ code });
 
     if (!movie) {
-      return await bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`);
+      return await bot.sendMessage(chatId, `❌ #${code} kodli kino topilmadi.`, {
+        reply_markup: { inline_keyboard: [getWebSearchButtonRow()] },
+      });
     }
 
     const partsList = getMoviePartsList(movie);
@@ -401,21 +420,24 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       return await bot.sendMessage(
         chatId,
         `⚠️ <b>${movie.title}</b> (#${movie.code}) kinosi hali kanalga joylanmagan.`,
-        { parse_mode: "HTML" }
+        {
+          parse_mode: "HTML",
+          reply_markup: { inline_keyboard: [getWebSearchButtonRow()] },
+        }
       );
     }
 
-    // 1 ta qism bo'lsa — tugmasiz to'g'ridan-to'g'ri yuboriladi
+    // 1 ta bo'lim bo'lsa — to'g'ridan-to'g'ri yuboriladi va tagida veb-qidiruv tugmasi chiqadi
     if (partsList.length === 1) {
       return await deliverSinglePart(chatId, movie, partsList[0]);
     }
 
-    // 2 va undan ortiq qism bo'lsa — 1-qism, 2-qism... tugmalari chiqariladi
+    // 2 va undan ortiq bo'lim bo'lsa — 1-bo'lim, 2-bo'lim... tugmalari va eng pastda veb-qidiruv tugmasi
     const keyboardRows = [];
     for (let i = 0; i < partsList.length; i += 2) {
       const row = [];
       for (let j = i; j < Math.min(i + 2, partsList.length); j++) {
-        const buttonText = `${j + 1}-qism`;
+        const buttonText = partsList[j].label || `${j + 1}-bo‘lim`;
         row.push({
           text: buttonText,
           callback_data: `part:${movie.code}:${j}`,
@@ -423,12 +445,13 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       }
       keyboardRows.push(row);
     }
+    keyboardRows.push(getWebSearchButtonRow());
 
     return await bot.sendMessage(
       chatId,
       `🎬 <b>${movie.title}</b>\n` +
         `🔢 Kodi: <code>${movie.code}</code>\n` +
-        `🎞 Ushbu kod bo‘yicha <b>${partsList.length} ta</b> qism mavjud. Kerakli qismni tanlang:`,
+        `🎞 Ushbu kino <b>${partsList.length} ta</b> bo‘limga bo‘lingan. Kerakli bo‘limni tanlang:`,
       {
         parse_mode: "HTML",
         reply_markup: {
@@ -566,22 +589,18 @@ bot.on("callback_query", async (query) => {
 
       if (!movie || !Number.isInteger(partIndex) || !partsList[partIndex]) {
         await bot.answerCallbackQuery(query.id, {
-          text: "❌ Ushbu qism topilmadi.",
+          text: "❌ Ushbu bo‘lim topilmadi.",
           show_alert: true,
         });
         return;
       }
 
+      const partLabel = partsList[partIndex].label || `${partIndex + 1}-bo‘lim`;
       await bot.answerCallbackQuery(query.id, {
-        text: `📥 ${partIndex + 1}-qism yuborilmoqda...`,
+        text: `📥 ${partLabel} yuborilmoqda...`,
       });
 
-      await deliverSinglePart(
-        chatId,
-        movie,
-        partsList[partIndex],
-        `${partIndex + 1}-qism`
-      );
+      await deliverSinglePart(chatId, movie, partsList[partIndex], partLabel);
     }
   } catch (err) {
     console.error("callback_query xatosi:", err);
@@ -639,7 +658,7 @@ bot.on("channel_post", async (msg) => {
       const existing = await Movie.findOne({ code: parsed.code });
       const currentParts = existing ? getMoviePartsList(existing) : [];
       const nextPartNumber = currentParts.length + 1;
-      const partLabel = parsed.part || `${nextPartNumber}-qism`;
+      const partLabel = parsed.part || `${nextPartNumber}-bo‘lim`;
 
       const alreadyByMsgId =
         existing &&
@@ -667,12 +686,14 @@ bot.on("channel_post", async (msg) => {
 
       const storageSet = {
         parts: updatedParts,
-        part: updatedParts.length > 1 ? `${updatedParts.length} qism` : partLabel,
+        part: updatedParts.length > 1 ? `${updatedParts.length} bo‘lim` : partLabel,
         telegramFileId: firstPart.telegramFileId,
         telegramMediaType: firstPart.telegramMediaType,
         storageMessageId: firstPart.storageMessageId,
+        ...(parsed.country ? { country: parsed.country } : {}),
         ...(parsed.language ? { language: parsed.language } : {}),
         ...(parsed.genre ? { genre: parsed.genre } : {}),
+        ...(parsed.downloadUrl ? { downloadUrl: parsed.downloadUrl } : {}),
       };
       if (parsed.title) {
         storageSet.title = parsed.title;
@@ -692,7 +713,7 @@ bot.on("channel_post", async (msg) => {
       );
 
       console.log(
-        `Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (${partLabel}, jami qismlar: ${updatedParts.length})`
+        `Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (${partLabel}, jami bo'limlar: ${updatedParts.length})`
       );
       return;
     }
@@ -789,7 +810,7 @@ bot.on("deleted_channel_post", async (msg) => {
               storageMessageId: first ? first.storageMessageId : null,
               part:
                 remainingParts.length > 1
-                  ? `${remainingParts.length} qism`
+                  ? `${remainingParts.length} bo‘lim`
                   : first
                   ? first.label || ""
                   : "",
@@ -829,7 +850,8 @@ bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
   if (!param) {
     return bot.sendMessage(
       chatId,
-      `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz!\n\nMavjud buyruqlar:\n/start [kod] — kod bo'yicha kino olish\n/list — so'nggi kinolar ro'yxati\n/top — eng ko'p yuklab olingan kinolar\n/random — tasodifiy kino\n/delete [kod] — kinoni o'chirish\n/help — yordam`
+      `🎬 Kino Portal (@${BOT_USERNAME}) botiga xush kelibsiz!\n\nMavjud buyruqlar:\n/start [kod] — kod bo'yicha kino olish\n/list — so'nggi kinolar ro'yxati\n/top — eng ko'p yuklab olingan kinolar\n/random — tasodifiy kino\n/delete [kod] — kinoni o'chirish\n/help — yordam`,
+      { reply_markup: { inline_keyboard: [getWebSearchButtonRow()] } }
     );
   }
   await sendMovieToUser(chatId, param, userId);
@@ -840,13 +862,16 @@ bot.onText(/\/help/, async (msg) => {
     msg.chat.id,
     `📌 <b>Mavjud buyruqlar:</b>\n\n` +
       `• <code>/start</code> — botni boshlash\n` +
-      `• <code>/start 111</code> — 111 kodli kinoni olish\n` +
+      `• <code>/start 14</code> — 14 kodli kinoni olish\n` +
       `• <code>/list</code> — bazadagi oxirgi kinolar\n` +
       `• <code>/top</code> — eng ko'p yuklab olingan top kinolar\n` +
       `• <code>/random</code> — tasodifiy kino tanlash\n` +
-      `• <code>/delete 111</code> — 111 kodli kinoni o'chirish (parol so'raladi)\n` +
-      `• Yoki shunchaki kino kodini yuboring (masalan: <code>111</code>).`,
-    { parse_mode: "HTML" }
+      `• <code>/delete 14</code> — 14 kodli kinoni o'chirish (parol so'raladi)\n` +
+      `• Yoki shunchaki kino kodini yuboring (masalan: <code>14</code>).`,
+    {
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: [getWebSearchButtonRow()] },
+    }
   );
 });
 
@@ -868,12 +893,13 @@ bot.onText(/\/list/, async (msg) => {
   const text = movies
     .map((m) => {
       const count = getMoviePartsList(m).length;
-      const partInfo = count > 1 ? ` (${count} qism)` : m.part ? ` (${m.part})` : "";
+      const partInfo = count > 1 ? ` (${count} bo‘lim)` : m.part ? ` (${m.part})` : "";
       return `• <code>${m.code}</code> — <b>${m.title}</b>${partInfo} — 📥 ${m.downloads || 0}`;
     })
     .join("\n");
   return bot.sendMessage(msg.chat.id, `🎬 <b>So'nggi kinolar:</b>\n\n${text}`, {
     parse_mode: "HTML",
+    reply_markup: { inline_keyboard: [getWebSearchButtonRow()] },
   });
 });
 
@@ -897,7 +923,7 @@ bot.onText(/\/top/, async (msg) => {
 
     const lines = topMovies.map((m, i) => {
       const count = getMoviePartsList(m).length;
-      const partInfo = count > 1 ? ` (${count} qism)` : m.part ? ` (${m.part})` : "";
+      const partInfo = count > 1 ? ` (${count} bo‘lim)` : m.part ? ` (${m.part})` : "";
       return `${i + 1}. <code>${m.code}</code> — <b>${m.title}</b>${partInfo} — 📥 <b>${m.downloads || 0}</b>`;
     });
 
@@ -905,7 +931,10 @@ bot.onText(/\/top/, async (msg) => {
       msg.chat.id,
       `🔥 <b>Eng ko'p yuklab olingan top kinolar:</b>\n\n${lines.join("\n")}\n\n` +
         `Kinoni olish uchun kodini yuboring (masalan: <code>${topMovies[0].code}</code>).`,
-      { parse_mode: "HTML" }
+      {
+        parse_mode: "HTML",
+        reply_markup: { inline_keyboard: [getWebSearchButtonRow()] },
+      }
     );
   } catch (err) {
     console.error("/top buyrug'ida xato:", err);
