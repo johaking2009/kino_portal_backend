@@ -97,6 +97,7 @@ function parseMoviePost(text = "") {
     code: "",
     title: "",
     part: "",
+    hasExplicitPart: false,
     country: "",
     genre: "",
     language: "",
@@ -114,6 +115,9 @@ function parseMoviePost(text = "") {
     } else if (lower.startsWith("nomi:") || lower.startsWith("film:")) {
       data.title = clean.split(":").slice(1).join(":").trim();
     } else if (
+      lower.startsWith("bo‘limi:") ||
+      lower.startsWith("bo'limi:") ||
+      lower.startsWith("bolimi:") ||
       lower.startsWith("bo‘lim:") ||
       lower.startsWith("bo'lim:") ||
       lower.startsWith("bolim:") ||
@@ -123,6 +127,7 @@ function parseMoviePost(text = "") {
       lower.startsWith("seriya:")
     ) {
       data.part = clean.split(":").slice(1).join(":").trim();
+      data.hasExplicitPart = true;
     } else if (lower.startsWith("davlati:") || lower.startsWith("davlat:")) {
       data.country = clean.split(":").slice(1).join(":").trim();
     } else if (lower.startsWith("janri:") || lower.startsWith("janr:")) {
@@ -149,14 +154,8 @@ function parseMoviePost(text = "") {
       /bo.?lim|qism|seriya/i.test(clean)
     ) {
       data.part = clean.split(":").slice(1).join(":").trim();
+      data.hasExplicitPart = true;
     }
-  }
-
-  if (!data.part) {
-    const partMatch = text.match(
-      /(\d+\s*-\s*bo['’`]?lim|\d+\s*-?\s*bo['’`]?lim|\d+\s*-\s*qism|\d+\s*-?\s*qism)/i
-    );
-    if (partMatch) data.part = partMatch[1].trim();
   }
 
   if (!data.code) {
@@ -176,8 +175,8 @@ function getMoviePartsList(movie) {
   if (Array.isArray(movie.parts) && movie.parts.length > 0) {
     return movie.parts
       .filter((p) => p && p.telegramFileId)
-      .map((p, idx) => ({
-        label: p.label || `${idx + 1}-bo‘lim`,
+      .map((p) => ({
+        label: (p.label || "").trim(),
         telegramFileId: p.telegramFileId,
         telegramMediaType: p.telegramMediaType || "video",
         storageMessageId: p.storageMessageId,
@@ -187,7 +186,7 @@ function getMoviePartsList(movie) {
   if (movie.telegramFileId) {
     return [
       {
-        label: movie.part || "",
+        label: (movie.part || "").trim(),
         telegramFileId: movie.telegramFileId,
         telegramMediaType: movie.telegramMediaType || "video",
         storageMessageId: movie.storageMessageId,
@@ -332,10 +331,10 @@ async function ensureSubscribed(chatId, userId, codeInput = "") {
 }
 
 function buildMovieCaption(movie, downloadsCount, partLabel = "") {
-  const effectivePart = partLabel || "";
+  const cleanPart = (partLabel || "").trim();
   return (
     `🎬 <b>${movie.title}</b>\n` +
-    (effectivePart ? `🎞 Bo‘limi: ${effectivePart}\n` : "") +
+    (cleanPart ? `🎞 Bo‘limi: ${cleanPart}\n` : "") +
     `🔢 Kodi: <code>${movie.code}</code>\n` +
     `🎭 Janri: ${movie.genre || "-"}\n` +
     `🗣 Tili: ${movie.language || "-"}` +
@@ -345,15 +344,16 @@ function buildMovieCaption(movie, downloadsCount, partLabel = "") {
   );
 }
 
-async function deliverSinglePart(chatId, movie, partObj, partLabelOverride = "") {
+async function deliverSinglePart(chatId, movie, partObj, partLabelOverride = null) {
   const updatedMovie = await Movie.findOneAndUpdate(
     { _id: movie._id },
     { $inc: { downloads: 1 } },
     { new: true }
   );
   const downloadsCount = updatedMovie?.downloads ?? (movie.downloads || 0) + 1;
-  const chosenPart = partLabelOverride || partObj.label || "";
-  const caption = buildMovieCaption(movie, downloadsCount, chosenPart);
+  const effectivePart =
+    partLabelOverride !== null ? partLabelOverride : partObj.label || "";
+  const caption = buildMovieCaption(movie, downloadsCount, effectivePart);
   const replyMarkup = {
     inline_keyboard: [getWebSearchButtonRow()],
   };
@@ -424,10 +424,12 @@ async function sendMovieToUser(chatId, codeInput, userId = null) {
       );
     }
 
+    // 1 ta qism/bo'lim bo'lsa — to'g'ridan-to'g'ri yuboriladi
     if (partsList.length === 1) {
       return await deliverSinglePart(chatId, movie, partsList[0], partsList[0].label);
     }
 
+    // 2 va undan ortiq bo'lim bo'lsa — bo'lim tugmalari + veb-qidiruv tugmasi chiqadi
     const keyboardRows = [];
     for (let i = 0; i < partsList.length; i += 2) {
       const row = [];
@@ -590,12 +592,13 @@ bot.on("callback_query", async (query) => {
         return;
       }
 
-      const partLabel = partsList[partIndex].label || `${partIndex + 1}-bo‘lim`;
+      const selectedPart = partsList[partIndex];
+      const partLabel = selectedPart.label || `${partIndex + 1}-bo‘lim`;
       await bot.answerCallbackQuery(query.id, {
         text: `📥 ${partLabel} yuborilmoqda...`,
       });
 
-      await deliverSinglePart(chatId, movie, partsList[partIndex], partLabel);
+      await deliverSinglePart(chatId, movie, selectedPart, selectedPart.label);
     }
   } catch (err) {
     console.error("callback_query xatosi:", err);
@@ -652,8 +655,7 @@ bot.on("channel_post", async (msg) => {
 
       const existing = await Movie.findOne({ code: parsed.code });
       const currentParts = existing ? getMoviePartsList(existing) : [];
-      const nextPartNumber = currentParts.length + 1;
-      const partLabel = parsed.part || `${nextPartNumber}-bo‘lim`;
+      const partLabel = parsed.hasExplicitPart ? parsed.part : "";
 
       const alreadyByMsgId =
         existing &&
@@ -674,6 +676,7 @@ bot.on("channel_post", async (msg) => {
       }
 
       const firstPart = updatedParts[0] || {
+        label: "",
         telegramFileId: mediaId,
         telegramMediaType: mediaType,
         storageMessageId: msg.message_id,
@@ -681,7 +684,7 @@ bot.on("channel_post", async (msg) => {
 
       const storageSet = {
         parts: updatedParts,
-        part: partLabel,
+        part: firstPart.label || "",
         telegramFileId: firstPart.telegramFileId,
         telegramMediaType: firstPart.telegramMediaType,
         storageMessageId: firstPart.storageMessageId,
@@ -708,7 +711,7 @@ bot.on("channel_post", async (msg) => {
       );
 
       console.log(
-        `Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (${partLabel}, jami bo'limlar: ${updatedParts.length})`
+        `Ombor (@${chatUsername}) fayl uladi: #${parsed.code} (bo'lim: ${partLabel || "yo'q"}, jami qismlar: ${updatedParts.length})`
       );
       return;
     }
@@ -732,7 +735,7 @@ bot.on("channel_post", async (msg) => {
         existing && Array.isArray(existing.parts) && existing.parts.length > 0;
 
       const catalogSet = {
-        ...(!hasStorageParts && parsed.part ? { part: parsed.part } : {}),
+        ...(!hasStorageParts ? { part: parsed.hasExplicitPart ? parsed.part : "" } : {}),
         ...(parsed.country ? { country: parsed.country } : {}),
         ...(parsed.genre ? { genre: parsed.genre } : {}),
         ...(parsed.language ? { language: parsed.language } : {}),
@@ -856,12 +859,12 @@ bot.onText(/\/help/, async (msg) => {
     msg.chat.id,
     `📌 <b>Mavjud buyruqlar:</b>\n\n` +
       `• <code>/start</code> — botni boshlash\n` +
-      `• <code>/start 14</code> — 14 kodli kinoni olish\n` +
+      `• <code>/start 11</code> — 11 kodli kinoni olish\n` +
       `• <code>/list</code> — bazadagi oxirgi kinolar\n` +
       `• <code>/top</code> — eng ko'p yuklab olingan top kinolar\n` +
       `• <code>/random</code> — tasodifiy kino tanlash\n` +
-      `• <code>/delete 14</code> — 14 kodli kinoni o'chirish (parol so'raladi)\n` +
-      `• Yoki shunchaki kino kodini yuboring (masalan: <code>14</code>).`,
+      `• <code>/delete 11</code> — 11 kodli kinoni o'chirish (parol so'raladi)\n` +
+      `• Yoki shunchaki kino kodini yuboring (masalan: <code>11</code>).`,
     {
       parse_mode: "HTML",
       reply_markup: { inline_keyboard: [getWebSearchButtonRow()] },
@@ -886,8 +889,13 @@ bot.onText(/\/list/, async (msg) => {
   }
   const text = movies
     .map((m) => {
-      const count = getMoviePartsList(m).length;
-      const partInfo = count > 1 ? ` (${count} bo‘lim)` : m.part ? ` (${m.part})` : "";
+      const partsList = getMoviePartsList(m);
+      const partInfo =
+        partsList.length > 1
+          ? ` (${partsList.length} bo‘lim)`
+          : m.part
+          ? ` (${m.part})`
+          : "";
       return `• <code>${m.code}</code> — <b>${m.title}</b>${partInfo} — 📥 ${m.downloads || 0}`;
     })
     .join("\n");
@@ -916,8 +924,13 @@ bot.onText(/\/top/, async (msg) => {
     }
 
     const lines = topMovies.map((m, i) => {
-      const count = getMoviePartsList(m).length;
-      const partInfo = count > 1 ? ` (${count} bo‘lim)` : m.part ? ` (${m.part})` : "";
+      const partsList = getMoviePartsList(m);
+      const partInfo =
+        partsList.length > 1
+          ? ` (${partsList.length} bo‘lim)`
+          : m.part
+          ? ` (${m.part})`
+          : "";
       return `${i + 1}. <code>${m.code}</code> — <b>${m.title}</b>${partInfo} — 📥 <b>${m.downloads || 0}</b>`;
     });
 
